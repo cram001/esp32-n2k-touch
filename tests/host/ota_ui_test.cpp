@@ -27,6 +27,7 @@ int main(){
     ota_web_cb(nullptr);assert(!enabled && std::strstr(g_ota_feedback,"Station"));
     state=WifiState::Connecting;ota_web_cb(nullptr);assert(!enabled);
     state=WifiState::Connected;ota_web_cb(nullptr);assert(enabled);
-    assert(!std::strstr(g_ota_feedback,"Bluetooth"));
-    std::puts("PASS: connected Station can enable the local upload window");
+    assert(std::strstr(g_ota_feedback,"Bluetooth"));
+    assert(std::strstr(g_ota_feedback,"CAN"));
+    std::puts("PASS: connected Station enters maintenance OTA and reports Bluetooth/CAN pause");
 }
