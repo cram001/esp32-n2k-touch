@@ -49,14 +49,12 @@ void wifi_save_cb(lv_event_t *) {
     const char *reason=nullptr;
     if(!wifi_config_valid(g_wifi_draft,&reason)) { wifi_feedback(reason);return; }
     AppSettings candidate=g_settings;candidate.wifi=g_wifi_draft;
+    if(candidate.n2k_input.mode==N2kInputMode::W2kTcp && !candidate.wifi.enabled) {
+        wifi_feedback("Wi-Fi must remain enabled while W2K NMEA input is selected");return;
+    }
     if(!settings_save(candidate)) { wifi_feedback("Save failed; settings were not applied");return; }
     g_settings=candidate;
-    if(g_settings.n2k_input.mode==N2kInputMode::Wired) {
-        wifi_feedback("Saved for Wi-Fi NMEA 2000 source");
-        return;
-    }
     WifiConfig runtime=candidate.wifi;
-    runtime.enabled=true;
     runtime.mode=WifiMode::Station;
     if(!wifi_service_apply_config(runtime)) {wifi_feedback("Saved; Wi-Fi is switching or busy");return;}
     wifi_mask_cb(nullptr);
