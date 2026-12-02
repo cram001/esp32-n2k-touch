@@ -171,7 +171,7 @@ Settings are persisted in ESP-IDF NVS.
 
 ## Wi-Fi
 
-Select Wi-Fi as the NMEA source to join a 2.4 GHz router and receive W2K-1 TCP data. This profile disables CAN and SmartShunt BLE. Select CAN for wired NMEA 2000 and SmartShunt BLE; Wi-Fi does not start in that profile. Source selection persists and changing transport requires reboot. Access Point mode is unavailable in the current architecture.
+NMEA input and networking are independent. Select CAN for wired NMEA 2000 or W2K-1 TCP for wireless NMEA input. Victron SmartShunt BLE remains enabled in either mode. Station Wi-Fi can remain enabled with CAN for firmware updates and other network functions; selecting W2K automatically requires/enables Station Wi-Fi. Source selection persists and changing NMEA transport requires reboot. Access Point mode is unavailable in the current architecture.
 
 Station credentials persist in application NVS. Passwords are masked by default and can be shown explicitly. Open station networks require the Open network checkbox.
 
@@ -181,7 +181,7 @@ Existing schema-2 settings migrate without erasing NVS. A protected network requ
 
 ## OTA updates
 
-Wireless OTA is currently disabled/unreachable in the selected-source architecture. The unchanged 16 MB flash layout retains two 6 MB application slots, OTA metadata and boot validation. The HTTPS/AP upload implementation remains in the source but is not an available update path in this firmware.
+Wireless OTA is available whenever Station Wi-Fi is connected, including while CAN NMEA input and Victron BLE are active. The unchanged 16 MB flash layout retains two 6 MB application slots, OTA metadata and boot validation. HTTPS pull and the on-demand local upload window both use the inactive OTA slot and existing rollback validation.
 
 Use the USB installation/update instructions above. For application-only updates, flash `firmware.bin` to the confirmed running slot (`0x20000` or `0x620000`) with full-chip erase disabled. Full-image recovery uses `esp32-n2k-touch-full.bin` at `0x0` and can clear settings. Do not flash `firmware.bin` at `0x0`. Earlier [Wi-Fi/OTA notes](docs/next-release-wifi-ota.md) describe a historical architecture.
 

@@ -28,6 +28,7 @@ void expect(HeadingReference target, const char *number, const char *unit) {
     assert(std::strcmp(units,unit)==0);
 }
 int main() {
+    assert(n2k_sources_init());
     heading(100*DEG,HeadingReference::Magnetic);
     expect(HeadingReference::Magnetic,"100","°M");
     expect(HeadingReference::True,"--","°T");

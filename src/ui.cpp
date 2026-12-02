@@ -298,16 +298,21 @@ void apply_theme()
 
 void apply_runtime_settings()
 {
-    if(g_settings.n2k_input.mode==N2kInputMode::Wired) {
-        smartshunt_ble_apply_settings(g_settings);
-        n2k_bridge_apply_settings(g_settings);
-    } else {
+    // BLE is now independent of NMEA input mode, so every SmartShunt edit must
+    // refresh the active scanner/runtime cache immediately.
+    smartshunt_ble_apply_settings(g_settings);
+
+    if(g_settings.n2k_input.mode==N2kInputMode::W2kTcp) {
         WifiConfig wifi=g_settings.wifi;
         wifi.enabled=true;
         wifi.mode=WifiMode::Station;
         wifi_service_apply_config(wifi);
-        n2k_bridge_apply_settings(g_settings);
+    } else {
+        WifiConfig wifi=g_settings.wifi;
+        wifi.mode=WifiMode::Station;
+        wifi_service_apply_config(wifi);
     }
+    n2k_bridge_apply_settings(g_settings);
 }
 
 void persist()
@@ -378,7 +383,8 @@ void render_rudder_graphic(size_t index,const InstrumentValue &value)
     lv_obj_add_flag(g_tile_units[index],LV_OBJ_FLAG_HIDDEN);
 
     const int width=lv_obj_get_width(g_tile_boxes[index])-20;
-    const int height=lv_obj_get_height(g_tile_boxes[index])>170?120:72;
+    // Give the larger 32 px angle readout enough vertical room in compact tiles.
+    const int height=lv_obj_get_height(g_tile_boxes[index])>170?128:82;
     lv_obj_set_size(gauge,width,height);
     lv_obj_align(gauge,LV_ALIGN_CENTER,0,6);
 
@@ -398,7 +404,7 @@ void render_rudder_graphic(size_t index,const InstrumentValue &value)
     lv_obj_set_style_text_color(g_rudder_values[index],ui_text(),0);
     lv_obj_set_style_text_color(g_rudder_ports[index],lv_color_hex(0xFF3B30),0);
     lv_obj_set_style_text_color(g_rudder_starboards[index],lv_color_hex(0x34C759),0);
-    lv_obj_align(g_rudder_values[index],LV_ALIGN_TOP_MID,0,0);
+    lv_obj_align(g_rudder_values[index],LV_ALIGN_TOP_MID,0,-2);
     lv_obj_align(g_rudder_ports[index],LV_ALIGN_BOTTOM_LEFT,0,0);
     lv_obj_align(g_rudder_starboards[index],LV_ALIGN_BOTTOM_RIGHT,0,0);
 
@@ -846,19 +852,20 @@ void update_input_status()
     const N2kInputStatus input=n2k_input_status();
     if(g_input_status && !g_input_feedback) {
         if(g_input_draft.mode==N2kInputMode::Wired)
-            lv_label_set_text(g_input_status,"Source: CAN / TWAI\nVictron Bluetooth enabled; Wi-Fi N2K disabled.");
+            lv_label_set_text(g_input_status,"Source: CAN / TWAI\nBluetooth remains enabled; Wi-Fi/OTA is independent.");
         else
-            lv_label_set_text_fmt(g_input_status,"Source: Wi-Fi / W2K-1 TCP\n%s\nMessages: %lu  Rejected: %lu  Dropped: %lu",
+            lv_label_set_text_fmt(g_input_status,"Source: Wi-Fi / W2K-1 TCP\nBluetooth remains enabled\n%s\nMessages: %lu  Rejected: %lu  Dropped: %lu",
                 input.message.data(),static_cast<unsigned long>(input.received),
                 static_cast<unsigned long>(input.rejected),static_cast<unsigned long>(input.dropped));
     }
     if(g_boot_status) {
+        const WifiStatus wifi=wifi_service_get_status();
         if(g_settings.n2k_input.mode==N2kInputMode::Wired)
-            lv_label_set_text(g_boot_status,"NMEA 2000: CAN / TWAI\nVictron Bluetooth enabled");
-        else {
-            const WifiStatus wifi=wifi_service_get_status();
-            lv_label_set_text_fmt(g_boot_status,"NMEA 2000: Wi-Fi / W2K-1\nWi-Fi: %s\nN2K: %s",wifi.message.data(),input.message.data());
-        }
+            lv_label_set_text_fmt(g_boot_status,"NMEA 2000: CAN / TWAI\nBluetooth: enabled\nWi-Fi: %s",
+                                  wifi.message[0]?wifi.message.data():(wifi.state==WifiState::Connected?"connected":"ready"));
+        else
+            lv_label_set_text_fmt(g_boot_status,"NMEA 2000: Wi-Fi / W2K-1\nBluetooth: enabled\nWi-Fi: %s\nN2K: %s",
+                                  wifi.message.data(),input.message.data());
     }
 }
 void input_keyboard_hide(){g_editor_keyboard.hide(g_input_screen);}
@@ -896,9 +903,10 @@ void input_save_cb(lv_event_t *) {
     AppSettings candidate=g_settings;
     candidate.n2k_input=g_input_draft;
     if(candidate.n2k_input.mode==N2kInputMode::W2kTcp) {
-        WifiConfig wifi=candidate.wifi;wifi.enabled=true;wifi.mode=WifiMode::Station;
+        candidate.wifi.enabled=true;
+        candidate.wifi.mode=WifiMode::Station;
         const char *reason=nullptr;
-        if(!wifi_config_valid(wifi,&reason)) {
+        if(!wifi_config_valid(candidate.wifi,&reason)) {
             g_input_feedback=true;lv_label_set_text_fmt(g_input_status,"Configure Station Wi-Fi first: %s",reason?reason:"invalid Wi-Fi settings");return;
         }
     }
@@ -1074,7 +1082,7 @@ void create_input_screen() {
     g_input_ip = field("W2K-1 IP address", 124, 15, "0123456789.");
     g_input_port = field("TCP port", 182, 5, "0123456789");
     lv_obj_t *hint = lv_label_create(g_input_screen);
-    lv_label_set_text(hint, "Choose one NMEA 2000 source only.\nWi-Fi uses W2K-1 TCP / N2K ASCII / Transmit.");
+    lv_label_set_text(hint, "Choose the NMEA 2000 input source.\nWi-Fi/OTA and Victron Bluetooth can remain active with either source.");
     lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 240);
     g_input_status = lv_label_create(g_input_screen); lv_obj_set_width(g_input_status, 440);
     lv_obj_set_style_text_align(g_input_status, LV_TEXT_ALIGN_CENTER, 0); lv_obj_align(g_input_status, LV_ALIGN_TOP_MID, 0, 294);
@@ -1124,9 +1132,9 @@ void create_data_screen()
             lv_obj_set_style_pad_all(o,0,0);
         }
         g_rudder_values[i]=lv_label_create(g_rudder_gauges[i]);
-        lv_obj_set_style_text_font(g_rudder_values[i],&lv_font_montserrat_20,0);
-        g_rudder_ports[i]=lv_label_create(g_rudder_gauges[i]);lv_label_set_text(g_rudder_ports[i],"PORT");
-        g_rudder_starboards[i]=lv_label_create(g_rudder_gauges[i]);lv_label_set_text(g_rudder_starboards[i],"STBD");
+        lv_obj_set_style_text_font(g_rudder_values[i],&lv_font_montserrat_32,0);
+        g_rudder_ports[i]=lv_label_create(g_rudder_gauges[i]);lv_label_set_text(g_rudder_ports[i],"-45°  PORT");
+        g_rudder_starboards[i]=lv_label_create(g_rudder_gauges[i]);lv_label_set_text(g_rudder_starboards[i],"STBD  +45°");
         lv_obj_set_style_text_font(g_rudder_ports[i],&lv_font_montserrat_14,0);
         lv_obj_set_style_text_font(g_rudder_starboards[i],&lv_font_montserrat_14,0);
         lv_obj_add_flag(g_rudder_gauges[i],LV_OBJ_FLAG_HIDDEN);

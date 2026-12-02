@@ -177,6 +177,13 @@ bool configure(const WifiConfig &config) {
         state(WifiState::CredentialsRequired, ESP_ERR_INVALID_ARG, reason);
         return true; // Invalid user configuration is not a service init failure.
     }
+    if (!config.enabled) {
+        // Keep the service/task initialized so Wi-Fi can be enabled from the UI
+        // without rebooting, but leave the radio stopped while networking is off.
+        g_switching = false;
+        state(WifiState::Disabled);
+        return true;
+    }
     esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
     if (err == ESP_OK) {
         wifi_config_t cfg{};

@@ -172,30 +172,34 @@ extern "C" void app_main(void)
     bool required_tasks_ok=false;
     const bool ota_layout_ok=ota_partition_layout_valid();
 
-    if(settings.n2k_input.mode==N2kInputMode::Wired) {
-        ESP_LOGI(TAG,"NMEA 2000 source: CAN/TWAI; Victron Bluetooth enabled; Wi-Fi disabled");
-        log_internal_heap("CAN source before Bluetooth");
-        const bool ble_ok=smartshunt_ble_start(settings);
-        if(!ble_ok) ESP_LOGE(TAG,"SmartShunt BLE service failed to initialize");
-        log_internal_heap("CAN source after Bluetooth");
-        const bool n2k_ok=n2k_bridge_start(settings);
-        if(!n2k_ok) ESP_LOGE(TAG,"CAN NMEA 2000 service failed to initialize");
-        log_internal_heap("CAN source after NMEA2000");
-        required_tasks_ok=n2k_ok;source_ok=ble_ok;
-    } else {
-        ESP_LOGI(TAG,"NMEA 2000 source: Wi-Fi/W2K-1; CAN and Bluetooth disabled");
-        WifiConfig wifi=settings.wifi;
-        wifi.enabled=true;
-        wifi.mode=WifiMode::Station;
-        log_internal_heap("Wi-Fi source before Wi-Fi");
-        const bool wifi_ok=wifi_service_start(wifi);
-        if(!wifi_ok) ESP_LOGE(TAG,"Wi-Fi service failed to initialize");
-        log_internal_heap("Wi-Fi source after Wi-Fi");
-        const bool n2k_ok=n2k_bridge_start(settings);
-        if(!n2k_ok) ESP_LOGE(TAG,"Wi-Fi NMEA 2000 input failed to initialize");
-        log_internal_heap("Wi-Fi source after W2K/NMEA2000");
-        required_tasks_ok=n2k_ok;source_ok=wifi_ok;
-    }
+    ESP_LOGI(TAG,"Victron Bluetooth enabled in both NMEA input modes");
+    log_internal_heap("Before Bluetooth");
+    const bool ble_ok=smartshunt_ble_start(settings);
+    if(!ble_ok) ESP_LOGE(TAG,"SmartShunt BLE service failed to initialize");
+    log_internal_heap("After Bluetooth");
+
+    WifiConfig wifi=settings.wifi;
+    wifi.mode=WifiMode::Station;
+    if(settings.n2k_input.mode==N2kInputMode::W2kTcp) wifi.enabled=true;
+    ESP_LOGI(TAG,"Wi-Fi service %s; OTA available when Station is connected",
+             wifi.enabled?"enabled":"initialized but radio disabled");
+    log_internal_heap("Before Wi-Fi");
+    const bool wifi_ok=wifi_service_start(wifi);
+    if(!wifi_ok) ESP_LOGE(TAG,"Wi-Fi service failed to initialize");
+    log_internal_heap("After Wi-Fi");
+
+    if(settings.n2k_input.mode==N2kInputMode::Wired)
+        ESP_LOGI(TAG,"NMEA 2000 source: CAN/TWAI; Wi-Fi networking and BLE are independent");
+    else
+        ESP_LOGI(TAG,"NMEA 2000 source: Wi-Fi/W2K-1 TCP; BLE remains enabled");
+
+    const bool n2k_ok=n2k_bridge_start(settings);
+    if(!n2k_ok) ESP_LOGE(TAG,"%s NMEA 2000 service failed to initialize",
+                         settings.n2k_input.mode==N2kInputMode::Wired?"CAN":"Wi-Fi/W2K");
+    log_internal_heap("After NMEA2000");
+
+    required_tasks_ok=n2k_ok;
+    source_ok=ble_ok && wifi_ok;
 
     ESP_LOGI(TAG, "Main stack minimum free after services: %u bytes", static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
     ESP_LOGI(TAG, "Detailed internal heap regions after startup services:");

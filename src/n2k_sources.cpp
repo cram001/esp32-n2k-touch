@@ -1,4 +1,5 @@
 #include "n2k_sources.hpp"
+#include "psram_object.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -24,8 +25,13 @@ struct Preferences {
     std::array<N2kSourceChoice, N2K_SOURCE_CHOICES + 1> sources{};
     DepthConfig depth{};
 };
-std::array<Record,MAX_RECORDS> records{};
-std::array<Device,MAX_DEVICES> devices{};
+struct LiveSourceTables {
+    std::array<Record,MAX_RECORDS> records{};
+    std::array<Device,MAX_DEVICES> devices{};
+};
+PsramObject<LiveSourceTables> live_tables;
+std::array<Record,MAX_RECORDS> &record_table(){return live_tables.get()->records;}
+std::array<Device,MAX_DEVICES> &device_table(){return live_tables.get()->devices;}
 std::array<uint16_t,METRICS> automatic = [] { std::array<uint16_t,METRICS> a{}; a.fill(NO_RECORD); return a; }();
 N2kSourceChoice automatic_gps{};
 Preferences preferences{};
@@ -35,15 +41,16 @@ StaticSemaphore_t mux_storage;
 SemaphoreHandle_t mux=xSemaphoreCreateMutexStatic(&mux_storage);
 bool initialized = false;
 uint32_t display_context = 0;
+bool ready(){return initialized && live_tables.get();}
 using Bytes = std::array<uint8_t,460>;
 
 Device *find_device(uint8_t address) {
-    for(auto &d:devices)if(d.used && d.address==address)return &d;
+    for(auto &d:device_table())if(d.used && d.address==address)return &d;
     return nullptr;
 }
 Device *device(uint8_t address) {
     Device *free = nullptr;
-    for (auto &d : devices) { if (d.used && d.address == address) return &d; if (!d.used && !free) free = &d; }
+    for (auto &d : device_table()) { if (d.used && d.address == address) return &d; if (!d.used && !free) free = &d; }
     if (free) { free->used = true; free->address = address; }
     return free;
 }
@@ -55,7 +62,7 @@ bool matches(const N2kSourceChoice &a, const N2kSourceChoice &b) {
 }
 bool temporary_source_exists(const N2kSourceChoice &source) {
     bool found=false;xSemaphoreTake(mux,portMAX_DELAY);
-    for(const auto &r:records)if(r.used && !r.source.name && matches(source,r.source)){found=true;break;}
+    for(const auto &r:record_table())if(r.used && !r.source.name && matches(source,r.source)){found=true;break;}
     xSemaphoreGive(mux);return found;
 }
 int64_t stale_us(DataMetric metric){return n2k_sources_is_depth(metric)?3000000:30000000;}
@@ -72,22 +79,22 @@ uint16_t selected(DataMetric metric, uint8_t field) {
     uint16_t current=(gps || choice.mode!=SourceChoiceMode::Automatic)?NO_RECORD:automatic[m];
     if (choice.mode != SourceChoiceMode::Automatic || gps) {
         const auto &target=choice.mode != SourceChoiceMode::Automatic?choice:automatic_gps;
-        for(size_t i=0;i<records.size();++i) {
-            const auto &r=records[i];
+        for(size_t i=0;i<record_table().size();++i) {
+            const auto &r=record_table()[i];
             if(r.used && r.metric==metric && (gps?same_device(target,r.source):matches(target,r.source))) {current=i;break;}
         }
         if(choice.mode!=SourceChoiceMode::Automatic)return current;
     }
     const int64_t now=esp_timer_get_time();
-    if(current==NO_RECORD || !records[current].used || !records[current].value.valid || now-records[current].updated>=stale_us(metric)) {
+    if(current==NO_RECORD || !record_table()[current].used || !record_table()[current].value.valid || now-record_table()[current].updated>=stale_us(metric)) {
         uint16_t best=current;
-        for(size_t i=0;i<records.size();++i) {
-            const auto &r=records[i];
+        for(size_t i=0;i<record_table().size();++i) {
+            const auto &r=record_table()[i];
             if(!r.used || r.metric!=metric || !r.value.valid)continue;
-            if(best==NO_RECORD || !records[best].used || r.updated>records[best].updated)best=i;
+            if(best==NO_RECORD || !record_table()[best].used || r.updated>record_table()[best].updated)best=i;
         }
         current=best;
-        if(gps && current!=NO_RECORD)automatic_gps=records[current].source;
+        if(gps && current!=NO_RECORD)automatic_gps=record_table()[current].source;
         else if(!gps)automatic[m]=current;
     }
     return current;
@@ -176,6 +183,7 @@ bool n2k_sources_is_depth(DataMetric m) {
 }
 bool n2k_sources_init() {
     if(initialized)return true;
+    if(!live_tables.initialize())return false;
     initialized=true;n2k_sources_reset();preferences={};depth_profiles={};
     nvs_handle_t handle;const esp_err_t opened=nvs_open("app",NVS_READONLY,&handle);
     if(opened==ESP_ERR_NVS_NOT_FOUND)return true;
@@ -203,22 +211,23 @@ bool n2k_sources_init() {
     preferences=decoded;return true;
 }
 void n2k_sources_reset() {
-    xSemaphoreTake(mux,portMAX_DELAY);++display_context;records={};devices={};automatic.fill(NO_RECORD);automatic_gps={};
+    if(!live_tables.get())return;
+    xSemaphoreTake(mux,portMAX_DELAY);++display_context;record_table()={};device_table()={};automatic.fill(NO_RECORD);automatic_gps={};
     for(auto &s:preferences.sources)if(s.mode==SourceChoiceMode::ThisBootAddress){s.address=255;s.name=0;}
     for(auto &p:depth_profiles)if(p.source.mode==SourceChoiceMode::ThisBootAddress)p.used=false;
     xSemaphoreGive(mux);
 }
 void n2k_sources_name(uint8_t address,uint64_t name) {
-    if(address>=254 || !name || name==UINT64_MAX)return;
+    if(!ready() || address>=254 || !name || name==UINT64_MAX)return;
     xSemaphoreTake(mux,portMAX_DELAY);
     Device *d=device(address);
     if(d){
         if(d->name && d->name!=name)d->model={};
-        for(auto &other:devices)if(&other!=d && other.used && other.name==name){d->model=other.model;other.address=255;}
+        for(auto &other:device_table())if(&other!=d && other.used && other.name==name){d->model=other.model;other.address=255;}
         d->name=name;
         for(auto &s:preferences.sources)if(s.mode==SourceChoiceMode::ThisBootAddress && s.address==address){s.address=255;s.name=0;}
         for(auto &p:depth_profiles)if(p.used && p.source.mode==SourceChoiceMode::ThisBootAddress && p.source.address==address)p.used=false;
-        for(auto &r:records)if(r.used && (r.source.name==name || (!r.source.name && r.source.address==address))){
+        for(auto &r:record_table())if(r.used && (r.source.name==name || (!r.source.name && r.source.address==address))){
             if(!r.source.name)r.value.valid=false; // Do not relabel historical unidentified values.
             r.source.name=name;r.source.address=address;r.source.mode=SourceChoiceMode::Name;
         }
@@ -227,10 +236,11 @@ void n2k_sources_name(uint8_t address,uint64_t name) {
     xSemaphoreGive(mux);
 }
 void n2k_sources_model(uint8_t address,const char *model) {
-    if(address>=254 || !model)return;
+    if(!ready() || address>=254 || !model)return;
     xSemaphoreTake(mux,portMAX_DELAY);Device *d=device(address);if(d)std::snprintf(d->model.data(),d->model.size(),"%s",model);xSemaphoreGive(mux);
 }
 void n2k_sources_publish(DataMetric metric,uint8_t address,uint8_t instance,uint8_t kind,double value,HeadingReference reference,bool offset_valid,double offset,const char *text) {
+    if(!ready())return;
     const size_t m=static_cast<size_t>(metric);
     if(address>=254 || !m || m>=METRICS || !std::isfinite(value))return;
     const int64_t now=esp_timer_get_time();
@@ -238,18 +248,18 @@ void n2k_sources_publish(DataMetric metric,uint8_t address,uint8_t instance,uint
     Device *d=device(address);N2kSourceChoice source;
     source.name=d?d->name:0;source.address=address;source.instance=instance;source.kind=kind;
     source.mode=source.name?SourceChoiceMode::Name:SourceChoiceMode::ThisBootAddress;
-    size_t index=records.size(),free=records.size();
-    for(size_t i=0;i<records.size();++i){
-        if(records[i].used && now-records[i].updated>=600000000) {
+    size_t index=record_table().size(),free=record_table().size();
+    for(size_t i=0;i<record_table().size();++i){
+        if(record_table()[i].used && now-record_table()[i].updated>=600000000) {
             for(auto &selected:automatic)if(selected==i)selected=NO_RECORD;
-            records[i]={};
+            record_table()[i]={};
         }
-        if(records[i].used && records[i].metric==metric && matches(source,records[i].source)){index=i;break;}
-        if(!records[i].used && free==records.size())free=i;
+        if(record_table()[i].used && record_table()[i].metric==metric && matches(source,record_table()[i].source)){index=i;break;}
+        if(!record_table()[i].used && free==record_table().size())free=i;
     }
-    if(index==records.size())index=free;
-    if(index<records.size()){
-        Record &r=records[index];r.used=true;r.metric=metric;r.source=source;r.updated=now;r.value={};
+    if(index==record_table().size())index=free;
+    if(index<record_table().size()){
+        Record &r=record_table()[index];r.used=true;r.metric=metric;r.source=source;r.updated=now;r.value={};
         r.value.valid=metric!=DataMetric::Depth || (value>=0 && value<=1000);
         r.value.value=value;r.value.heading_reference=reference;
         r.value.depth_offset_valid=offset_valid && std::isfinite(offset) && std::abs(offset)<=100;
@@ -261,12 +271,12 @@ void n2k_sources_publish(DataMetric metric,uint8_t address,uint8_t instance,uint
     xSemaphoreGive(mux);
 }
 void n2k_sources_invalidate(DataMetric metric,uint8_t address,uint8_t instance,uint8_t kind) {
-    if(address>=254)return;
+    if(!ready() || address>=254)return;
     xSemaphoreTake(mux,portMAX_DELAY);
     const Device *d=find_device(address);
     N2kSourceChoice source;source.name=d?d->name:0;source.address=address;
     source.instance=instance;source.kind=kind;
-    for(auto &r:records)
+    for(auto &r:record_table())
         if(r.used && r.metric==metric && matches(source,r.source))r.value.valid=false;
     xSemaphoreGive(mux);
 }
@@ -282,19 +292,20 @@ bool n2k_depth_adjust(const DepthConfig &c,double raw,bool valid,double offset,d
     return std::isfinite(result) && result<=1000;
 }
 bool n2k_sources_get(DataMetric metric,uint8_t field,InstrumentValue &out) {
+    if(!ready()){out={};return false;}
     if(metric==DataMetric::Position) metric=DataMetric::Latitude;
     const int64_t now=esp_timer_get_time();Record copy;DepthConfig depth;bool handled=false;Record variation;
     xSemaphoreTake(mux,portMAX_DELAY);
     const uint16_t i=selected(metric,field);
     const uint8_t id=choice_id(metric,field);
     handled=(id<=N2K_GPS_CHOICE && preferences.sources[id].mode!=SourceChoiceMode::Automatic);
-    if(i!=NO_RECORD){copy=records[i];handled=true;}
+    if(i!=NO_RECORD){copy=record_table()[i];handled=true;}
     const N2kSourceChoice target=copy.used?copy.source:(id<=N2K_GPS_CHOICE?preferences.sources[id]:N2kSourceChoice{});
     depth=depth_for(target);
     if(copy.used){
-        for(const auto &r:records)if(r.used && r.metric==DataMetric::MagneticVariation && same_device(copy.source,r.source)){variation=r;break;}
+        for(const auto &r:record_table())if(r.used && r.metric==DataMetric::MagneticVariation && same_device(copy.source,r.source)){variation=r;break;}
         const auto &gps=preferences.sources[N2K_GPS_CHOICE].mode==SourceChoiceMode::Automatic?automatic_gps:preferences.sources[N2K_GPS_CHOICE];
-        if(!variation.used)for(const auto &r:records)if(r.used && r.metric==DataMetric::MagneticVariation && same_device(gps,r.source)){variation=r;break;}
+        if(!variation.used)for(const auto &r:record_table())if(r.used && r.metric==DataMetric::MagneticVariation && same_device(gps,r.source)){variation=r;break;}
     }
     const uint32_t context=display_context;
     xSemaphoreGive(mux);
@@ -315,12 +326,13 @@ bool n2k_sources_get(DataMetric metric,uint8_t field,InstrumentValue &out) {
     return true;
 }
 size_t n2k_sources_options(DataMetric metric,N2kSourceOption *out,size_t capacity) {
+    if(!ready())return 0;
     if(metric==DataMetric::Position)metric=DataMetric::Latitude;
     if(n2k_sources_is_depth(metric))metric=DataMetric::Depth;
     if(!out)return 0;
     const int64_t now=esp_timer_get_time();size_t count=0;
     xSemaphoreTake(mux,portMAX_DELAY);
-    for(const auto &r:records){
+    for(const auto &r:record_table()){
         if(!r.used || r.metric!=metric || count>=capacity)continue;
         out[count].choice=r.source;out[count].stale=now-r.updated>=stale_us(metric);
         label(r,count,out[count].label.data(),out[count].label.size());++count;
@@ -328,27 +340,28 @@ size_t n2k_sources_options(DataMetric metric,N2kSourceOption *out,size_t capacit
     xSemaphoreGive(mux);return count;
 }
 void n2k_sources_label(DataMetric metric,uint8_t field,char *out,size_t capacity) {
+    if(!out || !capacity)return;
+    if(!ready()){std::snprintf(out,capacity,"Waiting for N2K source");return;}
     if(metric==DataMetric::Position)metric=DataMetric::Latitude;
     if(n2k_sources_is_depth(metric))metric=DataMetric::Depth;
-    if(!out || !capacity)return;
     xSemaphoreTake(mux,portMAX_DELAY);const uint16_t i=selected(metric,field);const uint8_t id=choice_id(metric,field);
-    if(i!=NO_RECORD){size_t number=0;for(size_t j=0;j<i;++j)if(records[j].used && records[j].metric==metric)++number;label(records[i],number,out,capacity);}
+    if(i!=NO_RECORD){size_t number=0;for(size_t j=0;j<i;++j)if(record_table()[j].used && record_table()[j].metric==metric)++number;label(record_table()[i],number,out,capacity);}
     else std::snprintf(out,capacity,"%s",id<=N2K_GPS_CHOICE && preferences.sources[id].mode!=SourceChoiceMode::Automatic?"Selected source unavailable":"Waiting for N2K source");
     xSemaphoreGive(mux);
 }
 N2kSourceChoice n2k_sources_choice(uint8_t id) {
-    N2kSourceChoice choice;xSemaphoreTake(mux,portMAX_DELAY);if(id<=N2K_GPS_CHOICE)choice=preferences.sources[id];xSemaphoreGive(mux);return choice;
+    N2kSourceChoice choice;if(!ready())return choice;xSemaphoreTake(mux,portMAX_DELAY);if(id<=N2K_GPS_CHOICE)choice=preferences.sources[id];xSemaphoreGive(mux);return choice;
 }
 bool n2k_sources_save_choice(uint8_t id,const N2kSourceChoice &choice) {
-    if(id>N2K_GPS_CHOICE || static_cast<uint8_t>(choice.mode)>2)return false;
+    if(!ready() || id>N2K_GPS_CHOICE || static_cast<uint8_t>(choice.mode)>2)return false;
     if(choice.mode==SourceChoiceMode::Name && (!choice.name || choice.name==UINT64_MAX))return false;
     if(choice.mode==SourceChoiceMode::ThisBootAddress && (choice.address>=254 || !temporary_source_exists(choice)))return false;
     Preferences next;xSemaphoreTake(mux,portMAX_DELAY);next=preferences;xSemaphoreGive(mux);next.sources[id]=choice;
     return persist(next);
 }
-DepthConfig n2k_sources_depth(const N2kSourceChoice *source) { xSemaphoreTake(mux,portMAX_DELAY);const DepthConfig copy=source?depth_for(*source):preferences.depth;xSemaphoreGive(mux);return copy; }
+DepthConfig n2k_sources_depth(const N2kSourceChoice *source) { if(!ready())return {};xSemaphoreTake(mux,portMAX_DELAY);const DepthConfig copy=source?depth_for(*source):preferences.depth;xSemaphoreGive(mux);return copy; }
 bool n2k_sources_save_depth(const DepthConfig &depth,const N2kSourceChoice *source) {
-    if(!depth_valid(depth))return false;
+    if(!ready() || !depth_valid(depth))return false;
     if(source && static_cast<uint8_t>(source->mode)>2)return false;
     if(source && source->mode!=SourceChoiceMode::Automatic){
         if(source->mode==SourceChoiceMode::Name && (!source->name || source->name==UINT64_MAX))return false;

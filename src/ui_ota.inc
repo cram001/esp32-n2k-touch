@@ -16,11 +16,11 @@ void update_ota_status() {
     }
     lv_label_set_text(g_ota_status,text);
 }
-void ota_screen_cb(lv_event_t *) { hide_wifi_keyboard();lv_screen_load(g_ota_screen);update_ota_status(); }
+void ota_screen_cb(lv_event_t *) { hide_wifi_keyboard();lv_screen_load(g_ota_screen);ota_feedback("Maintenance OTA: Bluetooth and CAN traffic pause automatically");update_ota_status(); }
 void ota_start_cb(lv_event_t *) {
     g_ota_feedback[0]=0;
     if(!wifi_service_is_connected()) {ota_feedback("HTTPS update needs a station connection");return;}
-    if(!ota_start_https(lv_textarea_get_text(g_ota_url))) ota_feedback("Invalid HTTPS URL, scan busy, or update already active");
+    if(!ota_start_https(lv_textarea_get_text(g_ota_url))) ota_feedback("Could not start maintenance OTA: check URL, Wi-Fi, or current update state");
 }
 void ota_web_cb(lv_event_t *) {
     g_ota_feedback[0]=0;
@@ -34,7 +34,7 @@ void ota_web_cb(lv_event_t *) {
         return;
     }
     if(!ota_enable_local_server(120)) ota_feedback("Could not start web update window");
-    else ota_feedback("Starting web update for up to 120 seconds");
+    else ota_feedback("Maintenance OTA active: Bluetooth/CAN paused; web update open for 120 seconds");
 }
 void ota_reboot_cb(lv_event_t *) {if(ota_get_status().state==OtaState::ReadyToReboot)esp_restart();}
 void ota_focus_cb(lv_event_t *) {lv_keyboard_set_textarea(g_ota_keyboard,g_ota_url);lv_obj_remove_flag(g_ota_keyboard,LV_OBJ_FLAG_HIDDEN);}

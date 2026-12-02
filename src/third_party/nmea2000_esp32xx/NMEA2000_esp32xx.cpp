@@ -237,3 +237,42 @@ bool tNMEA2000_esp32xx::CANGetFrame(unsigned long &id, unsigned char &len, unsig
     if (buf != nullptr && len > 0) std::memcpy(buf, rx.data, len);
     return true;
 }
+
+
+bool tNMEA2000_esp32xx::PauseTransport()
+{
+    if (!is_open_) return true;
+    if (node_ != nullptr) {
+        const esp_err_t disable = twai_node_disable(node_);
+        if (disable != ESP_OK && disable != ESP_ERR_INVALID_STATE) {
+            ESP_LOGE(TAG, "TWAI disable failed: %s", esp_err_to_name(disable));
+            return false;
+        }
+        const esp_err_t remove = twai_node_delete(node_);
+        if (remove != ESP_OK) {
+            ESP_LOGE(TAG, "TWAI node delete failed: %s", esp_err_to_name(remove));
+            return false;
+        }
+        node_ = nullptr;
+    }
+    if (rx_queue_ != nullptr) {
+        vQueueDelete(rx_queue_);
+        rx_queue_ = nullptr;
+    }
+    portENTER_CRITICAL(&tx_lock_);
+    for (auto &slot : tx_slots_) slot.in_use = false;
+    portEXIT_CRITICAL(&tx_lock_);
+    recovery_requested_ = false;
+    is_open_ = false;
+    can_in_use_ = false;
+    ESP_LOGI(TAG, "TWAI transport paused and driver memory released");
+    return true;
+}
+
+bool tNMEA2000_esp32xx::ResumeTransport()
+{
+    if (is_open_) return true;
+    const bool ok = CANOpen();
+    if (!ok) ESP_LOGE(TAG, "Unable to recreate TWAI transport after OTA maintenance mode");
+    return ok;
+}

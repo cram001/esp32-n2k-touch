@@ -24,6 +24,8 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "wifi_service.hpp"
+#include "smartshunt_ble.hpp"
+#include "n2k_bridge.hpp"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -55,6 +57,42 @@ OtaStatus g_status{};
 char g_url[OTA_URL_MAX]{};
 bool g_active = false;
 bool g_network_change = false;
+std::atomic<bool> g_maintenance_active{false};
+bool g_maintenance_ble_was_running=false;
+bool g_maintenance_can_was_running=false;
+
+bool maintenance_begin()
+{
+    bool expected=false;
+    if(!g_maintenance_active.compare_exchange_strong(expected,true)) return true;
+    g_maintenance_ble_was_running=smartshunt_ble_is_running();
+    g_maintenance_can_was_running=n2k_bridge_can_running();
+
+    if(g_maintenance_ble_was_running && !smartshunt_ble_pause()) {
+        g_maintenance_active=false;
+        return false;
+    }
+    if(g_maintenance_can_was_running && !n2k_bridge_pause_can()) {
+        if(g_maintenance_ble_was_running) smartshunt_ble_resume();
+        g_maintenance_active=false;
+        return false;
+    }
+    ESP_LOGI(TAG,"OTA maintenance active: Bluetooth %s; CAN/TWAI %s",
+             g_maintenance_ble_was_running?"paused":"not running",
+             g_maintenance_can_was_running?"paused":"not running");
+    return true;
+}
+
+void maintenance_end()
+{
+    if(!g_maintenance_active.exchange(false)) return;
+    bool ok=true;
+    if(g_maintenance_can_was_running) ok=n2k_bridge_resume_can() && ok;
+    if(g_maintenance_ble_was_running) ok=smartshunt_ble_resume() && ok;
+    ESP_LOGI(TAG,"OTA maintenance ended: services %s",ok?"restored":"restore incomplete");
+    g_maintenance_ble_was_running=false;
+    g_maintenance_can_was_running=false;
+}
 
 void ensure_mutex()
 {
@@ -100,7 +138,7 @@ void ota_task(void *)
         esp_netif_sntp_sync_wait(pdMS_TO_TICKS(15000));
         if (std::time(nullptr) < 1704067200) {
             set_status(OtaState::Failed,0,ESP_ERR_TIMEOUT,"Clock not synced; check Internet/NTP");
-            set_active(false);vTaskDelete(nullptr);return;
+            set_active(false);maintenance_end();vTaskDelete(nullptr);return;
         }
     }
     char url[OTA_URL_MAX]{};
@@ -120,7 +158,7 @@ void ota_task(void *)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_https_ota_begin failed: %s", esp_err_to_name(err));
         set_status(OtaState::Failed, 0, err, "OTA connection failed");
-        set_active(false);
+        set_active(false);maintenance_end();
         vTaskDelete(nullptr);
         return;
     }
@@ -131,7 +169,7 @@ void ota_task(void *)
         ESP_LOGE(TAG, "Could not read OTA image descriptor: %s", esp_err_to_name(err));
         esp_https_ota_abort(handle);
         set_status(OtaState::Failed, 0, err, "Invalid firmware image");
-        set_active(false);
+        set_active(false);maintenance_end();
         vTaskDelete(nullptr);
         return;
     }
@@ -143,7 +181,7 @@ void ota_task(void *)
                  candidate.project_name, running ? running->project_name : "unknown");
         esp_https_ota_abort(handle);
         set_status(OtaState::Failed, 0, ESP_ERR_INVALID_ARG, "Wrong firmware project");
-        set_active(false);
+        set_active(false);maintenance_end();
         vTaskDelete(nullptr);
         return;
     }
@@ -152,7 +190,7 @@ void ota_task(void *)
         ESP_LOGE(TAG, "Rejecting OTA image with lower secure version");
         esp_https_ota_abort(handle);
         set_status(OtaState::Failed, 0, ESP_ERR_INVALID_VERSION, "Firmware security downgrade");
-        set_active(false);
+        set_active(false);maintenance_end();
         vTaskDelete(nullptr);
         return;
     }
@@ -173,7 +211,7 @@ void ota_task(void *)
         ESP_LOGE(TAG, "OTA download failed: %s", esp_err_to_name(err));
         esp_https_ota_abort(handle);
         set_status(OtaState::Failed, 0, err, "OTA download failed");
-        set_active(false);
+        set_active(false);maintenance_end();
         vTaskDelete(nullptr);
         return;
     }
@@ -181,14 +219,14 @@ void ota_task(void *)
     if (!esp_https_ota_is_complete_data_received(handle)) {
         esp_https_ota_abort(handle);
         set_status(OtaState::Failed, 0, ESP_FAIL, "Incomplete firmware download");
-        set_active(false); vTaskDelete(nullptr); return;
+        set_active(false);maintenance_end(); vTaskDelete(nullptr); return;
     }
     set_status(OtaState::Validating, 100, ESP_OK, "Validating");
     err = esp_https_ota_finish(handle);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "OTA validation/finalization failed: %s", esp_err_to_name(err));
         set_status(OtaState::Failed, 100, err, "OTA validation failed");
-        set_active(false);
+        set_active(false);maintenance_end();
         vTaskDelete(nullptr);
         return;
     }
@@ -352,6 +390,7 @@ void local_server_worker(void *) {
     if(result.stage!=LocalServerStage::Listening) {
         log_server_heap("after failed on-demand startup",after);
         xSemaphoreTake(g_mutex,portMAX_DELAY);g_window.stopped();xSemaphoreGive(g_mutex);
+        maintenance_end();
         vTaskDelete(nullptr);
         return;
     }
@@ -379,6 +418,7 @@ void local_server_worker(void *) {
     publish_server_status({LocalServerStage::NotStarted,ESP_OK,0,0,false},stopped);
     log_server_heap("after timed web server stop",stopped);
     xSemaphoreTake(g_mutex,portMAX_DELAY);g_window.stopped();xSemaphoreGive(g_mutex);
+    if(ota_get_status().state!=OtaState::ReadyToReboot) maintenance_end();
     ESP_LOGI(TAG,"Firmware web server disabled");
     vTaskDelete(nullptr);
 }
@@ -408,10 +448,15 @@ bool ota_start_https(const char *url)
     if (std::strlen(url) >= sizeof(g_url)) return false;
 
     if (!claim_update(url)) return false;
-    set_status(OtaState::Starting, 0, ESP_OK, "Starting");
+    if(!maintenance_begin()) {
+        set_active(false);
+        set_status(OtaState::Failed,0,ESP_ERR_NO_MEM,"Could not enter OTA maintenance mode");
+        return false;
+    }
+    set_status(OtaState::Starting, 0, ESP_OK, "Maintenance OTA: starting");
 
     if (xTaskCreate(ota_task, "ota", OTA_TASK_STACK, nullptr, 4, nullptr) != pdPASS) {
-        set_active(false);
+        set_active(false);maintenance_end();
         set_status(OtaState::Failed, 0, ESP_ERR_NO_MEM, "Could not start OTA task");
         return false;
     }
