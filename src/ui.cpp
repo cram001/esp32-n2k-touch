@@ -383,7 +383,8 @@ void render_rudder_graphic(size_t index,const InstrumentValue &value)
     lv_obj_add_flag(g_tile_units[index],LV_OBJ_FLAG_HIDDEN);
 
     const int width=lv_obj_get_width(g_tile_boxes[index])-20;
-    const int height=lv_obj_get_height(g_tile_boxes[index])>170?120:72;
+    // Give the larger 32 px angle readout enough vertical room in compact tiles.
+    const int height=lv_obj_get_height(g_tile_boxes[index])>170?128:82;
     lv_obj_set_size(gauge,width,height);
     lv_obj_align(gauge,LV_ALIGN_CENTER,0,6);
 
@@ -403,7 +404,7 @@ void render_rudder_graphic(size_t index,const InstrumentValue &value)
     lv_obj_set_style_text_color(g_rudder_values[index],ui_text(),0);
     lv_obj_set_style_text_color(g_rudder_ports[index],lv_color_hex(0xFF3B30),0);
     lv_obj_set_style_text_color(g_rudder_starboards[index],lv_color_hex(0x34C759),0);
-    lv_obj_align(g_rudder_values[index],LV_ALIGN_TOP_MID,0,0);
+    lv_obj_align(g_rudder_values[index],LV_ALIGN_TOP_MID,0,-2);
     lv_obj_align(g_rudder_ports[index],LV_ALIGN_BOTTOM_LEFT,0,0);
     lv_obj_align(g_rudder_starboards[index],LV_ALIGN_BOTTOM_RIGHT,0,0);
 
@@ -1131,9 +1132,9 @@ void create_data_screen()
             lv_obj_set_style_pad_all(o,0,0);
         }
         g_rudder_values[i]=lv_label_create(g_rudder_gauges[i]);
-        lv_obj_set_style_text_font(g_rudder_values[i],&lv_font_montserrat_20,0);
-        g_rudder_ports[i]=lv_label_create(g_rudder_gauges[i]);lv_label_set_text(g_rudder_ports[i],"PORT");
-        g_rudder_starboards[i]=lv_label_create(g_rudder_gauges[i]);lv_label_set_text(g_rudder_starboards[i],"STBD");
+        lv_obj_set_style_text_font(g_rudder_values[i],&lv_font_montserrat_32,0);
+        g_rudder_ports[i]=lv_label_create(g_rudder_gauges[i]);lv_label_set_text(g_rudder_ports[i],"-45°  PORT");
+        g_rudder_starboards[i]=lv_label_create(g_rudder_gauges[i]);lv_label_set_text(g_rudder_starboards[i],"STBD  +45°");
         lv_obj_set_style_text_font(g_rudder_ports[i],&lv_font_montserrat_14,0);
         lv_obj_set_style_text_font(g_rudder_starboards[i],&lv_font_montserrat_14,0);
         lv_obj_add_flag(g_rudder_gauges[i],LV_OBJ_FLAG_HIDDEN);
