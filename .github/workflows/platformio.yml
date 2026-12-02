@@ -165,7 +165,7 @@ jobs:
           # Browser-friendly first-install/recovery image. This deliberately includes
           # bootloader, partition table, initial OTA metadata and ota_0 application.
           # Flash the merged file at address 0x0; it is not an in-place settings-preserving update.
-          python "$HOME/.platformio/packages/tool-esptool/esptool.py" --chip esp32s3 merge_bin \
+          PYTHONPATH="$HOME/.platformio/packages/tool-esptool" python -m esptool --chip esp32s3 merge-bin \
             --flash_mode dio --flash_freq 80m --flash_size 16MB \
             -o firmware-artifact/esp32-n2k-touch-full.bin \
             0x0 "$build/bootloader.bin" \
