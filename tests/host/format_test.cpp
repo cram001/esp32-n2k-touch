@@ -20,6 +20,7 @@ void expect(DataMetric metric,double value,const UnitsSettings &units,const char
     assert(std::strcmp(text,number)==0 && std::strcmp(suffix,unit)==0);
 }
 int main(){
+    assert(n2k_sources_init());
     assert(std::strcmp(instrument_metric_name(DataMetric::BoatSpeed),"STW (through water)")==0);
     assert(std::strcmp(instrument_metric_name(DataMetric::SpeedOverGround),"SOG")==0);
     UnitsSettings distance{};
