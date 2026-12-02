@@ -70,4 +70,7 @@ public:
     }
     explicit tNMEA2000_esp32xx(gpio_num_t tx_pin=GPIO_NUM_5,
                                gpio_num_t rx_pin=GPIO_NUM_4);
+    bool PauseTransport();
+    bool ResumeTransport();
+    bool TransportRunning() const { return is_open_; }
 };

@@ -69,8 +69,15 @@ int main() {
     assert(!wifi_service_scan_active() && fake_scan_stops==before_stops+1);
     assert(wifi_service_get_scan().state==WifiScanState::Failed);
     assert(wifi_service_request_scan());complete_scan();
+    WifiConfig disabled=valid;disabled.enabled=false;
+    assert(configure(disabled));
+    assert(wifi_service_get_status().state==WifiState::Disabled);
+    assert(!fake_network_claim);
+    assert(configure(valid));
+    event(nullptr,WIFI_EVENT,WIFI_EVENT_STA_START,nullptr);
+
     WifiConfig ap=valid;ap.mode=WifiMode::AccessPoint;
     assert(!configure(ap));
     assert(!wifi_service_apply_config(ap));
-    std::puts("PASS: migrated credentials scan; station-only Wi-Fi; stop/mode/config/start recovery; OTA and queue gating");
+    std::puts("PASS: migrated credentials scan; station-only Wi-Fi; disabled-radio/re-enable; stop/mode/config/start recovery; OTA and queue gating");
 }

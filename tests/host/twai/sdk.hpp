@@ -52,6 +52,7 @@ int twai_node_transmit(twai_node_handle_t,const twai_frame_t*,int);
 int twai_new_node_onchip(const twai_onchip_node_config_t*,twai_node_handle_t*);
 int twai_node_register_event_callbacks(twai_node_handle_t,const twai_event_callbacks_t*,void*);
 inline int twai_node_receive_from_isr(twai_node_handle_t,twai_frame_t*) { return fake_rx_available?ESP_OK:ESP_ERR_TIMEOUT; }
+inline int twai_node_disable(twai_node_handle_t) { return ESP_OK; }
 inline int twai_node_delete(twai_node_handle_t) { return ESP_OK; }
 inline int twai_node_config_mask_filter(twai_node_handle_t,int,const twai_mask_filter_config_t*) { return ESP_OK; }
 inline int twai_node_enable(twai_node_handle_t) { return ESP_OK; }

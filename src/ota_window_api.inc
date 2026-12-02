@@ -5,16 +5,23 @@ bool ota_enable_local_server(uint32_t seconds)
     xSemaphoreTake(g_mutex,portMAX_DELAY);
     bool start=false;
     const bool accepted=g_window.enable(esp_timer_get_time(),static_cast<int64_t>(seconds)*1000000LL,start);
-    bool failed=false;
-    if(accepted && start && xTaskCreate(local_server_worker,"http_window",4096,nullptr,1,nullptr)!=pdPASS) {
-        g_window.stopped();failed=true;
-    }
     xSemaphoreGive(g_mutex);
-    if(failed) {
+    if(!accepted)return false;
+    if(!start)return true;
+
+    if(!maintenance_begin()) {
+        xSemaphoreTake(g_mutex,portMAX_DELAY);g_window.stopped();xSemaphoreGive(g_mutex);
+        publish_server_status({LocalServerStage::StartFailed,ESP_ERR_NO_MEM,0,0,false},server_heap());
+        return false;
+    }
+    if(xTaskCreate(local_server_worker,"http_window",4096,nullptr,1,nullptr)!=pdPASS) {
+        xSemaphoreTake(g_mutex,portMAX_DELAY);g_window.stopped();xSemaphoreGive(g_mutex);
+        maintenance_end();
         publish_server_status({LocalServerStage::StartFailed,ESP_ERR_NO_MEM,0,0,false},server_heap());
         ota_log_local_server_status();
+        return false;
     }
-    return accepted && !failed;
+    return true;
 }
 bool ota_disable_local_server()
 {
