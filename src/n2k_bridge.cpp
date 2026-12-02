@@ -219,24 +219,23 @@ bool n2k_bridge_pause_can()
 {
     if (!g_started || g_wireless_input.load() || !g_can_open) return true;
     g_can_paused = true;
-    // Let the N2K task leave ParseMessages()/SendMsg paths before deleting TWAI.
+    // Let the N2K task leave ParseMessages()/SendMsg paths before OTA proceeds.
     vTaskDelay(pdMS_TO_TICKS(40));
-    if (!g_nmea2000.PauseTransport()) {
-        g_can_paused = false;
-        return false;
-    }
+    ESP_LOGI(TAG,"CAN/NMEA application traffic paused for OTA maintenance");
     return true;
 }
 
 bool n2k_bridge_resume_can()
 {
     if (!g_started || g_wireless_input.load() || !g_can_open) return true;
-    if (!g_nmea2000.ResumeTransport()) return false;
+    instrument_data_reset_nmea();
+    n2k_instruments_reset();
     g_can_paused = false;
+    ESP_LOGI(TAG,"CAN/NMEA application traffic resumed after OTA maintenance");
     return true;
 }
 
 bool n2k_bridge_can_running()
 {
-    return g_started && !g_wireless_input.load() && g_can_open && !g_can_paused.load() && g_nmea2000.TransportRunning();
+    return g_started && !g_wireless_input.load() && g_can_open && !g_can_paused.load();
 }
