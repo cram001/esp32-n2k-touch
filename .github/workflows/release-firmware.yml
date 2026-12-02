@@ -55,7 +55,7 @@ jobs:
 
           # One-file first-install/recovery image for ESPConnect.
           # Includes bootloader, partition table, initial OTA metadata and ota_0 app.
-          python "$HOME/.platformio/packages/tool-esptoolpy/esptool.py" --chip esp32s3 merge_bin \
+          "$HOME/.platformio/packages/tool-esptool/esptool" --chip esp32s3 merge-bin \
             --flash_mode dio --flash_freq 80m --flash_size 16MB \
             -o release-assets/esp32-n2k-touch-full.bin \
             0x0 "$build/bootloader.bin" \
