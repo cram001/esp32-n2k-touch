@@ -298,16 +298,21 @@ void apply_theme()
 
 void apply_runtime_settings()
 {
-    if(g_settings.n2k_input.mode==N2kInputMode::Wired) {
-        smartshunt_ble_apply_settings(g_settings);
-        n2k_bridge_apply_settings(g_settings);
-    } else {
+    // BLE is now independent of NMEA input mode, so every SmartShunt edit must
+    // refresh the active scanner/runtime cache immediately.
+    smartshunt_ble_apply_settings(g_settings);
+
+    if(g_settings.n2k_input.mode==N2kInputMode::W2kTcp) {
         WifiConfig wifi=g_settings.wifi;
         wifi.enabled=true;
         wifi.mode=WifiMode::Station;
         wifi_service_apply_config(wifi);
-        n2k_bridge_apply_settings(g_settings);
+    } else {
+        WifiConfig wifi=g_settings.wifi;
+        wifi.mode=WifiMode::Station;
+        wifi_service_apply_config(wifi);
     }
+    n2k_bridge_apply_settings(g_settings);
 }
 
 void persist()
