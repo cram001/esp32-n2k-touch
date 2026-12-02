@@ -70,9 +70,4 @@ public:
     }
     explicit tNMEA2000_esp32xx(gpio_num_t tx_pin=GPIO_NUM_5,
                                gpio_num_t rx_pin=GPIO_NUM_4);
-    // Release/recreate the TWAI driver without rebuilding the NMEA2000 object.
-    // Used by OTA maintenance mode to recover internal heap temporarily.
-    bool PauseTransport();
-    bool ResumeTransport();
-    bool TransportRunning() const { return is_open_; }
 };
