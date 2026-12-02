@@ -41,6 +41,7 @@ bool g_started = false;
 std::atomic<bool> g_wireless_input{false};
 bool g_can_open=false; // Set before task creation; never changed by settings.
 std::atomic<bool> g_discover_sources{false};
+std::atomic<bool> g_can_paused{false};
 
 
 #include "n2k_settings_snapshot.inc"
@@ -113,8 +114,8 @@ void n2k_task(void *)
             instrument_data_reset_nmea(); n2k_instruments_reset(); previous = settings.n2k_input;
         }
         g_wireless_input = settings.n2k_input.mode == N2kInputMode::W2kTcp;
-        if (!g_wireless_input && g_can_open) g_nmea2000.ParseMessages();
-        if(g_discover_sources.exchange(false) && !g_wireless_input){
+        if (!g_wireless_input && g_can_open && !g_can_paused.load()) g_nmea2000.ParseMessages();
+        if(g_discover_sources.exchange(false) && !g_wireless_input && !g_can_paused.load()){
             tN2kMsg request;
             SetN2kPGNISORequest(request,255,60928);g_nmea2000.SendMsg(request);
             SetN2kPGNISORequest(request,255,126996);g_nmea2000.SendMsg(request);
@@ -131,7 +132,7 @@ void n2k_task(void *)
         }
         const uint32_t now_ms = static_cast<uint32_t>(xTaskGetTickCount() * portTICK_PERIOD_MS);
 
-        for (size_t i = 0; i < settings.smartshunts.size(); ++i) {
+        for (size_t i = 0; i < settings.smartshunts.size() && !g_can_paused.load(); ++i) {
             const auto &cfg = settings.smartshunts[i];
             if (!cfg.configured || !cfg.enabled || !cfg.n2k_enabled || duplicate_instance(settings, i)) continue;
             const SmartShuntData data = smartshunt_ble_get_data(i);
@@ -212,3 +213,30 @@ void n2k_bridge_apply_settings(const AppSettings &settings)
 }
 
 void n2k_bridge_request_sources(){g_discover_sources.store(true);}
+
+
+bool n2k_bridge_pause_can()
+{
+    if (!g_started || g_wireless_input.load() || !g_can_open) return true;
+    g_can_paused = true;
+    // Let the N2K task leave ParseMessages()/SendMsg paths before deleting TWAI.
+    vTaskDelay(pdMS_TO_TICKS(40));
+    if (!g_nmea2000.PauseTransport()) {
+        g_can_paused = false;
+        return false;
+    }
+    return true;
+}
+
+bool n2k_bridge_resume_can()
+{
+    if (!g_started || g_wireless_input.load() || !g_can_open) return true;
+    if (!g_nmea2000.ResumeTransport()) return false;
+    g_can_paused = false;
+    return true;
+}
+
+bool n2k_bridge_can_running()
+{
+    return g_started && !g_wireless_input.load() && g_can_open && !g_can_paused.load() && g_nmea2000.TransportRunning();
+}
