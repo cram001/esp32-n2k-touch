@@ -846,19 +846,20 @@ void update_input_status()
     const N2kInputStatus input=n2k_input_status();
     if(g_input_status && !g_input_feedback) {
         if(g_input_draft.mode==N2kInputMode::Wired)
-            lv_label_set_text(g_input_status,"Source: CAN / TWAI\nVictron Bluetooth enabled; Wi-Fi N2K disabled.");
+            lv_label_set_text(g_input_status,"Source: CAN / TWAI\nBluetooth remains enabled; Wi-Fi/OTA is independent.");
         else
-            lv_label_set_text_fmt(g_input_status,"Source: Wi-Fi / W2K-1 TCP\n%s\nMessages: %lu  Rejected: %lu  Dropped: %lu",
+            lv_label_set_text_fmt(g_input_status,"Source: Wi-Fi / W2K-1 TCP\nBluetooth remains enabled\n%s\nMessages: %lu  Rejected: %lu  Dropped: %lu",
                 input.message.data(),static_cast<unsigned long>(input.received),
                 static_cast<unsigned long>(input.rejected),static_cast<unsigned long>(input.dropped));
     }
     if(g_boot_status) {
+        const WifiStatus wifi=wifi_service_get_status();
         if(g_settings.n2k_input.mode==N2kInputMode::Wired)
-            lv_label_set_text(g_boot_status,"NMEA 2000: CAN / TWAI\nVictron Bluetooth enabled");
-        else {
-            const WifiStatus wifi=wifi_service_get_status();
-            lv_label_set_text_fmt(g_boot_status,"NMEA 2000: Wi-Fi / W2K-1\nWi-Fi: %s\nN2K: %s",wifi.message.data(),input.message.data());
-        }
+            lv_label_set_text_fmt(g_boot_status,"NMEA 2000: CAN / TWAI\nBluetooth: enabled\nWi-Fi: %s",
+                                  wifi.message[0]?wifi.message.data():(wifi.state==WifiState::Connected?"connected":"ready"));
+        else
+            lv_label_set_text_fmt(g_boot_status,"NMEA 2000: Wi-Fi / W2K-1\nBluetooth: enabled\nWi-Fi: %s\nN2K: %s",
+                                  wifi.message.data(),input.message.data());
     }
 }
 void input_keyboard_hide(){g_editor_keyboard.hide(g_input_screen);}
@@ -896,9 +897,10 @@ void input_save_cb(lv_event_t *) {
     AppSettings candidate=g_settings;
     candidate.n2k_input=g_input_draft;
     if(candidate.n2k_input.mode==N2kInputMode::W2kTcp) {
-        WifiConfig wifi=candidate.wifi;wifi.enabled=true;wifi.mode=WifiMode::Station;
+        candidate.wifi.enabled=true;
+        candidate.wifi.mode=WifiMode::Station;
         const char *reason=nullptr;
-        if(!wifi_config_valid(wifi,&reason)) {
+        if(!wifi_config_valid(candidate.wifi,&reason)) {
             g_input_feedback=true;lv_label_set_text_fmt(g_input_status,"Configure Station Wi-Fi first: %s",reason?reason:"invalid Wi-Fi settings");return;
         }
     }
@@ -1074,7 +1076,7 @@ void create_input_screen() {
     g_input_ip = field("W2K-1 IP address", 124, 15, "0123456789.");
     g_input_port = field("TCP port", 182, 5, "0123456789");
     lv_obj_t *hint = lv_label_create(g_input_screen);
-    lv_label_set_text(hint, "Choose one NMEA 2000 source only.\nWi-Fi uses W2K-1 TCP / N2K ASCII / Transmit.");
+    lv_label_set_text(hint, "Choose the NMEA 2000 input source.\nWi-Fi/OTA and Victron Bluetooth can remain active with either source.");
     lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 240);
     g_input_status = lv_label_create(g_input_screen); lv_obj_set_width(g_input_status, 440);
     lv_obj_set_style_text_align(g_input_status, LV_TEXT_ALIGN_CENTER, 0); lv_obj_align(g_input_status, LV_ALIGN_TOP_MID, 0, 294);
