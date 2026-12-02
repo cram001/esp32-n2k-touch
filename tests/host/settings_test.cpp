@@ -66,6 +66,22 @@ int main(){
     assert(!defaults.wifi.enabled && defaults.pages[0].enabled && commits==0);
     assert(defaults.units.heading_reference==HeadingReference::True);
     assert(defaults.rotation==DisplayRotation::Rotated180);
+    assert(defaults.day_brightness==80 && defaults.night_brightness==20);
+    // Old low settings must be readable on upgrade, and saving must enforce
+    // the same floor for both themes without quantizing valid stored values.
+    for(unsigned raw=0;raw<=255;++raw){
+        fixture("day_br",static_cast<uint8_t>(raw));
+        fixture("night_br",static_cast<uint8_t>(raw));
+        auto brightness=settings_load();
+        const unsigned clamped=raw<10?10:(raw>100?100:raw);
+        assert(brightness.day_brightness==clamped && brightness.night_brightness==clamped);
+        brightness.day_brightness=static_cast<uint8_t>(raw);
+        brightness.night_brightness=static_cast<uint8_t>(raw);
+        assert(settings_save(brightness));
+        assert(durable.at("day_br")==Bytes(1,clamped));
+        assert(durable.at("night_br")==Bytes(1,clamped));
+    }
+    reset();
     auto rotated=defaults;rotated.rotation=DisplayRotation::Normal;
     assert(settings_save(rotated));assert(settings_load().rotation==DisplayRotation::Normal);
     const auto before_rotation_failure=durable;fail_commit=true;
