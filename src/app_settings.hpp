@@ -9,6 +9,7 @@ constexpr size_t MAX_DATA_PAGES = 6;
 constexpr size_t MAX_DATA_FIELDS_PER_PAGE = 6;
 constexpr uint8_t DEFAULT_DAY_BRIGHTNESS = 80;
 constexpr uint8_t DEFAULT_NIGHT_BRIGHTNESS = 20;
+constexpr uint8_t MIN_BRIGHTNESS = 10;
 
 enum class DisplayTheme : uint8_t {
     Day = 0,

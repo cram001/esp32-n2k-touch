@@ -550,13 +550,21 @@ void render_active_page()
     static std::array<DepthDisplay,MAX_DATA_PAGES*MAX_DATA_FIELDS_PER_PAGE> depth_display{};
     if(!g_settings.pages[g_active_page].enabled) g_active_page=first_enabled_page();
     auto &active=g_settings.pages[g_active_page];
-    char title[40];std::snprintf(title,sizeof(title),"%s   %u/%u",active.name.data(),static_cast<unsigned>(g_active_page+1),static_cast<unsigned>(MAX_DATA_PAGES));
+    unsigned enabled_count=0,active_position=0;
+    for(size_t i=0;i<MAX_DATA_PAGES;++i)if(g_settings.pages[i].enabled){
+        ++enabled_count;if(i==g_active_page)active_position=enabled_count;
+    }
+    char title[40];std::snprintf(title,sizeof(title),"%s   %u/%u",active.name.data(),active_position,enabled_count);
     lv_label_set_text(g_page_title,title);
     lv_obj_set_style_text_color(g_page_title, ui_text(), 0);
+    unsigned dot_position=0;
     for(size_t i=0;i<MAX_DATA_PAGES;++i){
         if(!g_page_dots[i]) continue;
+        if(!g_settings.pages[i].enabled){lv_obj_add_flag(g_page_dots[i],LV_OBJ_FLAG_HIDDEN);continue;}
+        lv_obj_remove_flag(g_page_dots[i],LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_pos(g_page_dots[i],(480-(static_cast<int>(enabled_count)*14-6))/2+static_cast<int>(dot_position++)*14,466);
         lv_obj_set_style_bg_color(g_page_dots[i], i==g_active_page ? ui_accent() : ui_muted(), 0);
-        lv_obj_set_style_bg_opa(g_page_dots[i], g_settings.pages[i].enabled ? LV_OPA_COVER : LV_OPA_30, 0);
+        lv_obj_set_style_bg_opa(g_page_dots[i], LV_OPA_COVER, 0);
     }
     const size_t count=g_settings.graphs[g_active_page].panels?g_settings.graphs[g_active_page].panels:layout_count(active.layout);
     for(size_t i=0;i<MAX_DATA_FIELDS_PER_PAGE;++i){
@@ -651,7 +659,7 @@ void rotation_cb(lv_event_t *){
     rotation_label();
 }
 void theme_toggle_cb(lv_event_t *){g_settings.theme=g_settings.theme==DisplayTheme::Day?DisplayTheme::Night:DisplayTheme::Day;persist();}
-void brightness_down_cb(lv_event_t *){uint8_t &v=g_settings.theme==DisplayTheme::Day?g_settings.day_brightness:g_settings.night_brightness;v=v>10?static_cast<uint8_t>(v-10):1;persist();}
+void brightness_down_cb(lv_event_t *){uint8_t &v=g_settings.theme==DisplayTheme::Day?g_settings.day_brightness:g_settings.night_brightness;v=v>MIN_BRIGHTNESS+10?static_cast<uint8_t>(v-10):MIN_BRIGHTNESS;persist();}
 void brightness_up_cb(lv_event_t *){uint8_t &v=g_settings.theme==DisplayTheme::Day?g_settings.day_brightness:g_settings.night_brightness;v=v<91?static_cast<uint8_t>(v+10):100;persist();}
 
 void update_page_setup()

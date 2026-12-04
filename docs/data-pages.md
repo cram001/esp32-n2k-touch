@@ -24,6 +24,11 @@ retain their separate text layout.
 
 ## Brightness recovery
 
+Day and Night brightness each have a 10% minimum. **BR -** stops at 10%;
+the former 1% step is no longer available. Saved values below 10% are raised
+to 10% when loaded, without changing other settings. Defaults remain Day 80%
+and Night 20%.
+
 Every boot displays the startup screen at 80% brightness, even when saved day or
 night brightness is too low to read. The screen instructs:
 **TOUCH SCREEN FOR 3 SECONDS TO RESTORE BRIGHTNESS**.
