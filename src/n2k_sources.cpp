@@ -99,6 +99,40 @@ uint16_t selected(DataMetric metric, uint8_t field) {
     }
     return current;
 }
+
+bool fresh(const Record &r,int64_t now) {
+    return r.used && r.value.valid && std::isfinite(r.value.value) &&
+        now>=r.updated && now-r.updated<30000000;
+}
+// Called with mux held. Calculate only for automatic true-wind fields;
+// never replace an explicitly selected instrument or publish onto the bus.
+bool calculated_wind(DataMetric metric,uint8_t field,int64_t now,Record &out) {
+    if(metric!=DataMetric::TrueWindSpeed && metric!=DataMetric::TrueWindAngle)return false;
+    if(field<=N2K_GPS_CHOICE && preferences.sources[field].mode!=SourceChoiceMode::Automatic)return false;
+    const uint16_t speed_index=selected(DataMetric::ApparentWindSpeed,255);
+    const uint16_t stw_index=selected(DataMetric::BoatSpeed,255);
+    if(speed_index==NO_RECORD || stw_index==NO_RECORD)return false;
+    const Record &speed=record_table()[speed_index], &stw=record_table()[stw_index];
+    if(!fresh(speed,now) || !fresh(stw,now) || speed.value.value<0 || stw.value.value<0)return false;
+    const Record *angle=nullptr;
+    for(const auto &r:record_table())
+        if(r.used && r.metric==DataMetric::ApparentWindAngle && matches(speed.source,r.source)){angle=&r;break;}
+    constexpr double TWO_PI=6.28318530717958647692;
+    if(!angle || !fresh(*angle,now) || angle->value.value<0 || angle->value.value>TWO_PI)return false;
+    // Wind angles describe where wind comes FROM; subtract forward boat speed
+    // from the apparent wind's forward component (no SOG/COG substitution).
+    const double x=speed.value.value*std::cos(angle->value.value)-stw.value.value;
+    const double y=speed.value.value*std::sin(angle->value.value);
+    const double tws=std::hypot(x,y);
+    if(metric==DataMetric::TrueWindAngle && tws<0.005)return false; // Direction is undefined at calm.
+    double twa=std::atan2(y,x);if(twa<0)twa+=TWO_PI;
+    out=speed;out.metric=metric;out.source.kind=4; // True, water referenced.
+    out.updated=std::min({speed.updated,angle->updated,stw.updated});
+    out.value={};out.value.valid=true;
+    out.value.value=metric==DataMetric::TrueWindSpeed?tws:twa;
+    return true;
+}
+
 void label(const Record &r, size_t index, char *out, size_t capacity) {
     const Device *d = find_device(r.source.address);
     const char *model = d && d->name == r.source.name && d->model[0] ? d->model.data() : "N2K device";
@@ -300,6 +334,7 @@ bool n2k_sources_get(DataMetric metric,uint8_t field,InstrumentValue &out) {
     const uint8_t id=choice_id(metric,field);
     handled=(id<=N2K_GPS_CHOICE && preferences.sources[id].mode!=SourceChoiceMode::Automatic);
     if(i!=NO_RECORD){copy=record_table()[i];handled=true;}
+    if(!fresh(copy,now) && calculated_wind(metric,field,now,copy))handled=true;
     const N2kSourceChoice target=copy.used?copy.source:(id<=N2K_GPS_CHOICE?preferences.sources[id]:N2kSourceChoice{});
     depth=depth_for(target);
     if(copy.used){
@@ -345,6 +380,12 @@ void n2k_sources_label(DataMetric metric,uint8_t field,char *out,size_t capacity
     if(metric==DataMetric::Position)metric=DataMetric::Latitude;
     if(n2k_sources_is_depth(metric))metric=DataMetric::Depth;
     xSemaphoreTake(mux,portMAX_DELAY);const uint16_t i=selected(metric,field);const uint8_t id=choice_id(metric,field);
+    Record calculated;
+    if((i==NO_RECORD || !fresh(record_table()[i],esp_timer_get_time())) &&
+       calculated_wind(metric,field,esp_timer_get_time(),calculated)){
+        std::snprintf(out,capacity,"Calculated: apparent wind + STW");
+        xSemaphoreGive(mux);return;
+    }
     if(i!=NO_RECORD){size_t number=0;for(size_t j=0;j<i;++j)if(record_table()[j].used && record_table()[j].metric==metric)++number;label(record_table()[i],number,out,capacity);}
     else std::snprintf(out,capacity,"%s",id<=N2K_GPS_CHOICE && preferences.sources[id].mode!=SourceChoiceMode::Automatic?"Selected source unavailable":"Waiting for N2K source");
     xSemaphoreGive(mux);

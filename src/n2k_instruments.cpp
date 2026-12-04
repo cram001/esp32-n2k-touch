@@ -232,8 +232,14 @@ void n2k_instruments_receive(const tN2kMsg &msg) {
     }
     case 130306:{unsigned char sid;double speed,angle;tN2kWindReference ref;
         if(ParseN2kPGN130306(msg,sid,speed,angle,ref)){
-            if(ref==N2kWind_Apparent){publish(msg,DataMetric::ApparentWindSpeed,speed,255,ref);publish(msg,DataMetric::ApparentWindAngle,angle,255,ref);}
-            else if(ref==N2kWind_True_boat||ref==N2kWind_True_water||ref==N2kWind_True_North||ref==N2kWind_Magnetic){publish(msg,DataMetric::TrueWindSpeed,speed,255,ref);publish(msg,DataMetric::TrueWindAngle,angle,255,ref);}
+            if(ref==N2kWind_Apparent || ref==N2kWind_True_boat || ref==N2kWind_True_water || ref==N2kWind_True_North || ref==N2kWind_Magnetic){
+                const DataMetric speed_metric=ref==N2kWind_Apparent?DataMetric::ApparentWindSpeed:DataMetric::TrueWindSpeed;
+                const DataMetric angle_metric=ref==N2kWind_Apparent?DataMetric::ApparentWindAngle:DataMetric::TrueWindAngle;
+                if(speed!=N2kDoubleNA && std::isfinite(speed) && speed>=0)publish(msg,speed_metric,speed,255,ref);
+                else n2k_sources_invalidate(speed_metric,msg.Source,255,ref);
+                if(angle!=N2kDoubleNA && std::isfinite(angle) && angle>=0 && angle<=6.28318530717958647692)publish(msg,angle_metric,angle,255,ref);
+                else n2k_sources_invalidate(angle_metric,msg.Source,255,ref);
+            }
         }break;
     }
     case 130310:{unsigned char sid;double water,air,pressure;
