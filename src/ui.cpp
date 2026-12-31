@@ -19,6 +19,7 @@
 #include <cmath>
 #include "smartshunt_ble.hpp"
 #include "tile_number_fit.hpp"
+#include "tile_presentation.hpp"
 #include "depth_display.hpp"
 #include "graph_history.hpp"
 #include "trip_log.hpp"
@@ -49,7 +50,9 @@ lv_obj_t *require_obj(lv_obj_t *obj, const char *what)
 }
 
 AppSettings g_settings;
-lv_obj_t *g_rotation_button=nullptr;
+lv_obj_t *g_rotation_button=nullptr, *g_theme_button=nullptr, *g_brightness_label=nullptr;
+using DepthDisplays = std::array<DepthDisplay, MAX_DATA_PAGES*MAX_DATA_FIELDS_PER_PAGE>;
+PsramObject<DepthDisplays> g_depth_displays;
 size_t g_active_page = 0;
 size_t g_edit_page = 0;
 size_t g_edit_field = 0;
@@ -110,6 +113,12 @@ lv_obj_t *g_input_status = nullptr;
 N2kInputConfig g_input_draft{};
 bool g_input_feedback = false;
 void update_input_status();
+void create_units_screen();
+void create_shunts_screen();
+void create_shunt_edit_screen();
+void create_shunt_picker_screen();
+void open_ota_screen_cb(lv_event_t *);
+
 lv_obj_t *g_settings_screen = nullptr;
 lv_obj_t *g_page_setup_screen = nullptr;
 lv_obj_t *g_field_editor_screen = nullptr;
@@ -249,24 +258,39 @@ lv_color_t ui_text() { return lv_color_hex(0xF4F7F8); }
 lv_color_t ui_muted() { return lv_color_hex(0x93A4AA); }
 lv_color_t ui_accent() { return lv_color_hex(0x2EB7F3); }
 
-void style_button(lv_obj_t *button)
+// Shared immutable styles avoid a heap-backed property list for every button/card.
+lv_style_t g_button_style, g_card_style;
+void init_shared_styles()
 {
-    lv_obj_set_style_bg_color(button, ui_card_alt(), 0);
-    lv_obj_set_style_border_color(button, ui_border(), 0);
-    lv_obj_set_style_border_width(button, 1, 0);
-    lv_obj_set_style_radius(button, 8, 0);
-    lv_obj_set_style_shadow_width(button, 0, 0);
-    lv_obj_set_style_text_color(button, ui_text(), 0);
+    lv_style_init(&g_button_style);
+    lv_style_set_bg_color(&g_button_style,ui_card_alt());
+    lv_style_set_border_color(&g_button_style,ui_border());
+    lv_style_set_border_width(&g_button_style,1);
+    lv_style_set_radius(&g_button_style,8);
+    lv_style_set_shadow_width(&g_button_style,0);
+    lv_style_set_text_color(&g_button_style,ui_text());
+    lv_style_init(&g_card_style);
+    lv_style_set_bg_color(&g_card_style,ui_card());
+    lv_style_set_border_color(&g_card_style,ui_border());
+    lv_style_set_border_width(&g_card_style,1);
+    lv_style_set_radius(&g_card_style,10);
+    lv_style_set_shadow_width(&g_card_style,0);
+    lv_style_set_text_color(&g_card_style,ui_text());
+}
+void style_button(lv_obj_t *button) { lv_obj_add_style(button,&g_button_style,0); }
+void style_card(lv_obj_t *card) { lv_obj_add_style(card,&g_card_style,0); }
+
+void set_label_if_changed(lv_obj_t *label,const char *text)
+{
+    if(std::strcmp(lv_label_get_text(label),text)!=0)lv_label_set_text(label,text);
 }
 
-void style_card(lv_obj_t *card)
+void log_ui_heap(const char *phase)
 {
-    lv_obj_set_style_bg_color(card, ui_card(), 0);
-    lv_obj_set_style_border_color(card, ui_border(), 0);
-    lv_obj_set_style_border_width(card, 1, 0);
-    lv_obj_set_style_radius(card, 10, 0);
-    lv_obj_set_style_shadow_width(card, 0, 0);
-    lv_obj_set_style_text_color(card, ui_text(), 0);
+    constexpr uint32_t caps=MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT;
+    ESP_LOGI(TAG,"%s: internal free=%u largest=%u min=%u; PSRAM free=%u",
+        phase,unsigned(heap_caps_get_free_size(caps)),unsigned(heap_caps_get_largest_free_block(caps)),
+        unsigned(heap_caps_get_minimum_free_size(caps)),unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
 }
 
 void apply_backlight()
@@ -274,6 +298,8 @@ void apply_backlight()
     const esp_err_t err = bsp_display_brightness_set(g_boot_brightness_override?DEFAULT_DAY_BRIGHTNESS:active_brightness());
     if (err != ESP_OK) ESP_LOGW(TAG, "Unable to set brightness: %s", esp_err_to_name(err));
 }
+
+void update_display_controls();
 
 void apply_theme_to(lv_obj_t *screen)
 {
@@ -293,7 +319,7 @@ void apply_theme()
     apply_theme_to(g_input_screen);
     apply_theme_to(g_data_screen); apply_theme_to(g_settings_screen); apply_theme_to(g_page_setup_screen);
     apply_theme_to(g_field_editor_screen); apply_theme_to(g_units_screen); apply_theme_to(g_shunts_screen);
-    apply_theme_to(g_shunt_edit_screen); apply_theme_to(g_shunt_picker_screen); apply_theme_to(g_wifi_screen); apply_theme_to(g_wifi_picker); apply_theme_to(g_ota_screen); apply_backlight();
+    apply_theme_to(g_shunt_edit_screen); apply_theme_to(g_shunt_picker_screen); apply_theme_to(g_wifi_screen); apply_theme_to(g_wifi_picker); apply_theme_to(g_ota_screen); apply_backlight(); update_display_controls();
 }
 
 void apply_runtime_settings()
@@ -325,7 +351,12 @@ lv_obj_t *make_button(lv_obj_t *parent, const char *text, lv_event_cb_t cb, int 
 {
     lv_obj_t *b = require_obj(lv_button_create(parent), "button");
     lv_obj_set_size(b,w,h); lv_obj_add_event_cb(b,cb,LV_EVENT_CLICKED,user); style_button(b);
-    lv_obj_t *l = require_obj(lv_label_create(b), "button label"); lv_label_set_text(l,text); lv_obj_set_style_text_font(l,&lv_font_montserrat_14,0); lv_obj_center(l); return b;
+    lv_obj_t *l = require_obj(lv_label_create(b), "button label"); lv_label_set_text(l,text); lv_obj_set_style_text_font(l,&lv_font_montserrat_14,0);
+    // Navigation buttons have room for a more legible 20px label. Compact
+    // controls and dynamic multi-line picker rows retain the smaller font.
+    if(h>=46 && w>=100 && text[0] && std::strlen(text)<=14 && !std::strchr(text,'\n'))
+        lv_obj_set_style_text_font(l,&lv_font_montserrat_20,0);
+    lv_obj_center(l); return b;
 }
 
 lv_obj_t *button_label(lv_obj_t *button) { return lv_obj_get_child(button,0); }
@@ -360,37 +391,70 @@ void position_tile(size_t index, PageLayout layout)
     const int h=(area_height-(rows-1)*gap)/rows;
     const int x=10+static_cast<int>(index%columns)*(w+gap);
     const int y=top+static_cast<int>(index/columns)*(h+gap);
-    lv_obj_set_pos(box,x,y);lv_obj_set_size(box,w,h);lv_obj_set_style_pad_all(box,8,0);style_card(box);
+    lv_obj_set_pos(box,x,y);lv_obj_set_size(box,w,h);
+    lv_obj_set_style_text_font(g_tile_titles[index],count<=2?&lv_font_montserrat_24:&lv_font_montserrat_20,0);
+    lv_obj_set_style_text_font(g_tile_units[index],count<=2?&lv_font_montserrat_24:&lv_font_montserrat_20,0);
+    lv_obj_set_width(g_tile_titles[index],w-20);
+    lv_label_set_long_mode(g_tile_titles[index],LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_text_color(g_tile_titles[index], ui_muted(), 0);
-    lv_obj_set_style_text_color(g_tile_values[index], ui_text(), 0);
     lv_obj_set_style_text_color(g_tile_units[index], ui_muted(), 0);
     lv_obj_set_style_text_color(g_tile_sources[index], ui_muted(), 0);
     lv_obj_align(g_tile_titles[index],LV_ALIGN_TOP_LEFT,2,0);
-    lv_obj_align(g_tile_values[index],LV_ALIGN_CENTER,-10,count==6?2:5);
-    lv_obj_align_to(g_tile_units[index],g_tile_values[index],LV_ALIGN_OUT_RIGHT_MID,6,0);
     lv_obj_set_width(g_tile_sources[index],w-20);
     lv_label_set_long_mode(g_tile_sources[index],LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_text_align(g_tile_sources[index],LV_TEXT_ALIGN_RIGHT,0);
     lv_obj_align(g_tile_sources[index],LV_ALIGN_BOTTOM_RIGHT,-2,0);
 }
 
-void render_rudder_graphic(size_t index,const InstrumentValue &value)
+void ensure_rudder_graphic(size_t i)
 {
+    if(g_rudder_gauges[i])return;
+    g_rudder_gauges[i]=lv_obj_create(g_tile_boxes[i]);
+    lv_obj_remove_flag(g_rudder_gauges[i],LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_opa(g_rudder_gauges[i],LV_OPA_TRANSP,0);
+    lv_obj_set_style_border_width(g_rudder_gauges[i],0,0);
+    lv_obj_set_style_pad_all(g_rudder_gauges[i],0,0);
+    g_rudder_tracks[i]=lv_obj_create(g_rudder_gauges[i]);
+    g_rudder_markers[i]=lv_obj_create(g_rudder_gauges[i]);
+    g_rudder_centers[i]=lv_obj_create(g_rudder_gauges[i]);
+    for(auto *o:{g_rudder_tracks[i],g_rudder_markers[i],g_rudder_centers[i]}){
+        lv_obj_remove_flag(o,LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_border_width(o,0,0);
+        lv_obj_set_style_radius(o,0,0);
+        lv_obj_set_style_pad_all(o,0,0);
+    }
+    g_rudder_values[i]=lv_label_create(g_rudder_gauges[i]);
+    lv_obj_set_style_text_font(g_rudder_values[i],&lv_font_montserrat_32,0);
+    g_rudder_ports[i]=lv_label_create(g_rudder_gauges[i]);lv_label_set_text(g_rudder_ports[i],"-45°  PORT");
+    g_rudder_starboards[i]=lv_label_create(g_rudder_gauges[i]);lv_label_set_text(g_rudder_starboards[i],"STBD  +45°");
+    lv_obj_set_style_text_font(g_rudder_ports[i],&lv_font_montserrat_14,0);
+    lv_obj_set_style_text_font(g_rudder_starboards[i],&lv_font_montserrat_14,0);
+    lv_obj_add_flag(g_rudder_gauges[i],LV_OBJ_FLAG_HIDDEN);
+    log_ui_heap("Rudder graphic allocated");
+}
+
+void render_rudder_graphic(size_t index,size_t count,const InstrumentValue &value)
+{
+    ensure_rudder_graphic(index);
     auto *gauge=g_rudder_gauges[index];
     if(!gauge)return;
     lv_obj_remove_flag(gauge,LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(g_tile_values[index],LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(g_tile_units[index],LV_OBJ_FLAG_HIDDEN);
 
-    const int width=lv_obj_get_width(g_tile_boxes[index])-20;
-    // Give the larger 32 px angle readout enough vertical room in compact tiles.
-    const int height=lv_obj_get_height(g_tile_boxes[index])>170?128:82;
+    const auto area=tile_content_area(count);
+    const int width=area.width;
+    const int title=lv_font_get_line_height(count<=2?&lv_font_montserrat_24:&lv_font_montserrat_20);
+    const int height=std::min(128,area.height-title-4);
     lv_obj_set_size(gauge,width,height);
-    lv_obj_align(gauge,LV_ALIGN_CENTER,0,6);
+    lv_obj_align(gauge,LV_ALIGN_TOP_MID,0,title+3+(area.height-title-4-height)/2);
+    const auto *ends=count<=2?&lv_font_montserrat_20:&lv_font_montserrat_14;
+    lv_obj_set_style_text_font(g_rudder_ports[index],ends,0);
+    lv_obj_set_style_text_font(g_rudder_starboards[index],ends,0);
 
     const int track_x=20;
     const int track_w=width-40;
-    const int track_y=height/2;
+    const int track_y=height-30;
     lv_obj_set_pos(g_rudder_tracks[index],track_x,track_y);
     lv_obj_set_size(g_rudder_tracks[index],track_w,6);
     lv_obj_set_style_bg_color(g_rudder_tracks[index],ui_muted(),0);
@@ -409,15 +473,16 @@ void render_rudder_graphic(size_t index,const InstrumentValue &value)
     lv_obj_align(g_rudder_starboards[index],LV_ALIGN_BOTTOM_RIGHT,0,0);
 
     if(!value.valid || value.stale || !std::isfinite(value.value)){
-        lv_label_set_text(g_rudder_values[index],"--");
+        set_label_if_changed(g_rudder_values[index],value.valid&&value.stale?"STALE":"NO DATA");
+        lv_obj_set_style_text_color(g_rudder_values[index],value.valid&&value.stale?lv_color_hex(0xFFBF47):ui_muted(),0);
         lv_obj_add_flag(g_rudder_markers[index],LV_OBJ_FLAG_HIDDEN);
         return;
     }
 
     constexpr double RAD_TO_DEG=57.29577951308232;
     const double degrees=value.value*RAD_TO_DEG;
-    char text[24];std::snprintf(text,sizeof(text),"%+.0f deg",degrees);
-    lv_label_set_text(g_rudder_values[index],text);
+    char text[24];std::snprintf(text,sizeof(text),"%+.0f°",degrees);
+    set_label_if_changed(g_rudder_values[index],text);
     lv_obj_set_style_text_color(g_rudder_values[index],
         degrees<0?lv_color_hex(0xFF3B30):(degrees>0?lv_color_hex(0x34C759):ui_text()),0);
 
@@ -426,42 +491,62 @@ void render_rudder_graphic(size_t index,const InstrumentValue &value)
     const double clamped=degrees<-45.0?-45.0:(degrees>45.0?45.0:degrees);
     const int marker_w=10;
     const int x=track_x+static_cast<int>(std::lround((clamped+45.0)/90.0*(track_w-marker_w)));
-    lv_obj_set_size(g_rudder_markers[index],marker_w,24);
-    lv_obj_set_pos(g_rudder_markers[index],x,track_y-9);
+    lv_obj_set_size(g_rudder_markers[index],marker_w,18);
+    lv_obj_set_pos(g_rudder_markers[index],x,track_y-6);
     // Keep the moving pointer white so it remains obvious against either side.
     lv_obj_set_style_bg_color(g_rudder_markers[index],ui_text(),0);
     lv_obj_set_style_bg_opa(g_rudder_markers[index],LV_OPA_COVER,0);
     lv_obj_remove_flag(g_rudder_markers[index],LV_OBJ_FLAG_HIDDEN);
 }
 
-void fit_numeric_tile(size_t index,size_t count,const char *text,const char *unit)
+void fit_numeric_tile(size_t index,size_t count,const char *text,const char *unit,bool waypoint=false)
 {
     auto *value=g_tile_values[index];
-    const int columns=count>=4?2:1,rows=static_cast<int>(count)/columns;
-    // Card padding/border plus a small guard on both sides.
-    const int width=(columns==2?226:460)-20;
-    const int height=(410-(rows-1)*8)/rows-20;
-    lv_obj_set_style_text_font(value,&lv_font_montserrat_48,0);
-    lv_obj_set_style_text_letter_space(value,0,0);
-    lv_obj_set_style_text_line_space(value,0,0);
-    lv_point_t measured{};
-    lv_text_get_size(&measured,text,&lv_font_montserrat_48,0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
+    const auto area=tile_content_area(count);
+    const auto *title_font=count<=2?&lv_font_montserrat_24:&lv_font_montserrat_20;
+    const int title=lv_font_get_line_height(title_font);
+    const int units=unit[0]?lv_font_get_line_height(title_font):0;
     const int footer=lv_obj_has_flag(g_tile_sources[index],LV_OBJ_FLAG_HIDDEN)?0:
         lv_font_get_line_height(&lv_font_montserrat_14);
-    const auto fit=tile_number_fit(width,height,lv_font_get_line_height(&lv_font_montserrat_20),
-        unit[0]?lv_font_get_line_height(&lv_font_montserrat_20):0,footer,measured.x,measured.y);
-    // LVGL scales the label uniformly from its top-left pivot. Explicitly
-    // position the rendered bounds; raw label coordinates remain unscaled.
+    const lv_font_t *fonts[]={&lv_font_montserrat_48,&lv_font_montserrat_32,
+        &lv_font_montserrat_24,&lv_font_montserrat_20,&lv_font_montserrat_14};
+    const lv_font_t *font=fonts[0];
+    lv_point_t measured{};
+    TileNumberFit fit{};
+    for(auto *candidate:fonts){
+        font=candidate;
+        lv_text_get_size(&measured,text,font,0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
+        fit=tile_number_fit(area.width,area.height,title,units,footer,measured.x,measured.y);
+        if(fit.scale>=256)break;
+    }
+    // Native fonts avoid LVGL's intermediate transform layer on compact grids.
+    // Maintain the very large single/two-tile numbers. Scale down only when
+    // even the smallest native font would otherwise clip the complete value.
+    if(fit.scale>=256 && (count==6 || (count==4 && fit.scale<=384) || font!=fonts[0] || waypoint)){
+        fit.scale=256;fit.width=measured.x;fit.height=measured.y;
+        fit.x=(area.width-fit.width)/2;
+        const int available=area.height-title-6-(units?units+6:0)-(footer?footer+6:0);
+        fit.y=title+6+(available-fit.height)/2;
+    }
+    // Waypoint names can be much longer than a number; show an ellipsis
+    // rather than shrinking arbitrary text to an unreadable size.
+    if(waypoint && fit.scale<256){
+        fit.scale=256;fit.x=0;fit.width=area.width;fit.height=measured.y;
+        fit.y=title+6+(area.height-title-6-(units?units+6:0)-(footer?footer+6:0)-fit.height)/2;
+        measured.x=area.width;
+    }
+    lv_obj_set_style_text_font(value,font,0);
+    lv_obj_set_style_text_letter_space(value,0,0);
+    lv_obj_set_style_text_line_space(value,0,0);
     lv_obj_set_style_transform_pivot_x(value,0,0);
     lv_obj_set_style_transform_pivot_y(value,0,0);
     lv_obj_set_style_transform_scale_x(value,fit.scale,0);
     lv_obj_set_style_transform_scale_y(value,fit.scale,0);
     lv_obj_set_align(value,LV_ALIGN_TOP_LEFT);
+    lv_label_set_long_mode(value,waypoint?LV_LABEL_LONG_MODE_DOTS:LV_LABEL_LONG_MODE_CLIP);
     lv_obj_set_size(value,measured.x,measured.y);
     lv_obj_set_pos(value,fit.x,fit.y);
-    lv_obj_set_width(g_tile_titles[index],width);
-    lv_label_set_long_mode(g_tile_titles[index],LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_width(g_tile_units[index],width);
+    lv_obj_set_width(g_tile_units[index],area.width);
     lv_obj_set_style_text_align(g_tile_units[index],LV_TEXT_ALIGN_CENTER,0);
     lv_obj_set_align(g_tile_units[index],LV_ALIGN_TOP_LEFT);
     lv_obj_set_pos(g_tile_units[index],0,fit.unit_y);
@@ -494,7 +579,9 @@ void sample_graph_pages() {
                 buffer=new(memory) GraphBuffer{};
                 ESP_LOGI(TAG,"Graph history: %u bytes in PSRAM, page %u panel %u",unsigned(sizeof(GraphBuffer)),unsigned(page+1),unsigned(panel+1));
             }
-            const auto value=field_value(selection,static_cast<uint8_t>(page*MAX_DATA_FIELDS_PER_PAGE+panel));
+            auto value=field_value(selection,static_cast<uint8_t>(page*MAX_DATA_FIELDS_PER_PAGE+panel));
+            // Keep graph gaps consistent with the existing 3-second depth UI rule.
+            if(selection.source==DataSourceType::Nmea2000 && n2k_sources_is_depth(selection.metric) && value.age_ms>=3000)value.stale=true;
             char text[80],unit[16];instrument_format_value(selection,g_settings.units,value,text,sizeof(text),unit,sizeof(unit));
             char *end=nullptr;const double number=std::strtod(text,&end);
             const bool valid=metric_graphable(selection.metric)&&value.valid&&!value.stale&&end!=text&&*end=='\0'&&std::isfinite(number);
@@ -509,13 +596,19 @@ void render_graph(size_t panel,const DataFieldSelection &selection,const Instrum
     auto *box=g_tile_boxes[panel];const int w=440,h=(410-(config.panels-1)*8)/config.panels-20;
     lv_obj_set_style_transform_scale_x(g_tile_values[panel],256,0);lv_obj_set_style_transform_scale_y(g_tile_values[panel],256,0);
     lv_obj_set_style_text_font(g_tile_values[panel],&lv_font_montserrat_24,0);
+    lv_label_set_long_mode(g_tile_values[panel],LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_size(g_tile_values[panel],w,LV_SIZE_CONTENT);lv_obj_set_style_text_align(g_tile_values[panel],LV_TEXT_ALIGN_RIGHT,0);
-    lv_obj_align(g_tile_values[panel],LV_ALIGN_TOP_RIGHT,-2,26);
+    lv_obj_align(g_tile_values[panel],LV_ALIGN_TOP_RIGHT,-2,32);
     char text[80],unit[16];instrument_format_value(selection,g_settings.units,value,text,sizeof(text),unit,sizeof(unit));
-    lv_label_set_text(g_tile_values[panel],text);
+    const auto status=tile_data_status(value.valid,value.stale,text);
+    if(status==TileDataStatus::Stale)std::snprintf(text,sizeof(text),"STALE");
+    else if(status==TileDataStatus::Missing)std::snprintf(text,sizeof(text),"NO DATA");
+    lv_obj_set_style_text_color(g_tile_values[panel],status==TileDataStatus::Stale?lv_color_hex(0xFFBF47):
+        status==TileDataStatus::Missing?ui_muted():ui_text(),0);
+    set_label_if_changed(g_tile_values[panel],text);
     if(!buffer || !metric_graphable(selection.metric)) {
         if(g_graph_charts[panel])lv_obj_add_flag(g_graph_charts[panel],LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(g_tile_units[panel],buffer?"Choose a numeric field":"Graph memory unavailable");
+        set_label_if_changed(g_tile_units[panel],buffer?"Choose a numeric field":"Graph memory unavailable");
     } else {
         buffer->history.prepare_plot();
         if(!g_graph_charts[panel]){
@@ -528,7 +621,7 @@ void render_graph(size_t panel,const DataFieldSelection &selection,const Instrum
             lv_obj_add_flag(chart,LV_OBJ_FLAG_GESTURE_BUBBLE);
         }
         auto *chart=g_graph_charts[panel];lv_obj_remove_flag(chart,LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_pos(chart,8,58);lv_obj_set_size(chart,w-16,h-102);
+        lv_obj_set_pos(chart,8,64);lv_obj_set_size(chart,w-16,h-108);
         lv_obj_set_style_bg_color(chart,ui_bg(),0);lv_obj_set_style_line_color(chart,ui_muted(),LV_PART_MAIN);
         lv_chart_set_series_color(chart,g_graph_series[panel],ui_accent());
         lv_chart_set_series_ext_y_array(chart,g_graph_series[panel],buffer->history.plot.data());
@@ -536,18 +629,18 @@ void render_graph(size_t panel,const DataFieldSelection &selection,const Instrum
         char range[80];
         if(buffer->history.has_range)std::snprintf(range,sizeof(range),"%.3g .. %.3g %s",buffer->history.minimum,buffer->history.maximum,buffer->unit.data());
         else std::snprintf(range,sizeof(range),"Waiting for fresh data");
-        lv_label_set_text(g_tile_units[panel],range);
+        set_label_if_changed(g_tile_units[panel],range);
     }
+    lv_obj_set_style_text_font(g_tile_units[panel],&lv_font_montserrat_20,0);
     lv_obj_set_width(g_tile_units[panel],w);lv_obj_set_style_text_align(g_tile_units[panel],LV_TEXT_ALIGN_LEFT,0);
     lv_obj_align(g_tile_units[panel],LV_ALIGN_BOTTOM_LEFT,2,-18);
     char footer[100];std::snprintf(footer,sizeof(footer),"%s | %s",GraphHistory::window_name(config.window),field_source_name(selection,g_settings,static_cast<uint8_t>(g_active_page*MAX_DATA_FIELDS_PER_PAGE+panel)));
-    lv_label_set_text(g_tile_sources[panel],footer);lv_obj_remove_flag(g_tile_sources[panel],LV_OBJ_FLAG_HIDDEN);
+    set_label_if_changed(g_tile_sources[panel],footer);lv_obj_remove_flag(g_tile_sources[panel],LV_OBJ_FLAG_HIDDEN);
 }
 
 void render_active_page()
 {
-    sample_graph_pages();
-    static std::array<DepthDisplay,MAX_DATA_PAGES*MAX_DATA_FIELDS_PER_PAGE> depth_display{};
+
     if(!g_settings.pages[g_active_page].enabled) g_active_page=first_enabled_page();
     auto &active=g_settings.pages[g_active_page];
     unsigned enabled_count=0,active_position=0;
@@ -555,8 +648,8 @@ void render_active_page()
         ++enabled_count;if(i==g_active_page)active_position=enabled_count;
     }
     char title[40];std::snprintf(title,sizeof(title),"%s   %u/%u",active.name.data(),active_position,enabled_count);
-    lv_label_set_text(g_page_title,title);
-    lv_obj_set_style_text_color(g_page_title, ui_text(), 0);
+    set_label_if_changed(g_page_title,title);
+    lv_obj_set_style_text_color(g_page_title,g_settings.theme==DisplayTheme::Night?ui_text():lv_color_hex(0x102027),0);
     unsigned dot_position=0;
     for(size_t i=0;i<MAX_DATA_PAGES;++i){
         if(!g_page_dots[i]) continue;
@@ -573,54 +666,45 @@ void render_active_page()
         const bool graph=g_settings.graphs[g_active_page].panels!=0;
         position_tile(i,graph?(count==1?PageLayout::One:PageLayout::Two):active.layout);
         lv_obj_set_style_text_align(g_tile_values[i],LV_TEXT_ALIGN_LEFT,0);
-        if(i<2 && g_graph_charts[i])lv_obj_add_flag(g_graph_charts[i],LV_OBJ_FLAG_HIDDEN);
-        const auto &sel=active.fields[i];lv_label_set_text(g_tile_titles[i],instrument_field_name(sel));
-        if(g_rudder_gauges[i])lv_obj_add_flag(g_rudder_gauges[i],LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(g_tile_values[i],LV_OBJ_FLAG_HIDDEN);lv_obj_remove_flag(g_tile_units[i],LV_OBJ_FLAG_HIDDEN);
+        if(!graph && i<2 && g_graph_charts[i])lv_obj_add_flag(g_graph_charts[i],LV_OBJ_FLAG_HIDDEN);
+        const auto &sel=active.fields[i];
+        if(graph || sel.metric!=DataMetric::RudderGraphic){
+            if(g_rudder_gauges[i])lv_obj_add_flag(g_rudder_gauges[i],LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(g_tile_values[i],LV_OBJ_FLAG_HIDDEN);lv_obj_remove_flag(g_tile_units[i],LV_OBJ_FLAG_HIDDEN);
+        }
         const auto field_id=static_cast<uint8_t>(g_active_page*MAX_DATA_FIELDS_PER_PAGE+i);
-        const InstrumentValue v=depth_display[field_id].apply(sel,g_settings.units.depth,field_value(sel,field_id));
+        DepthDisplay fallback;
+        auto &depth=g_depth_displays.get()?(*g_depth_displays.get())[field_id]:fallback;
+        const InstrumentValue v=depth.apply(sel,g_settings.units.depth,field_value(sel,field_id));
         const char *custom=g_tile_labels?g_tile_labels->get(field_id):"";
-        if(custom[0])lv_label_set_text(g_tile_titles[i],custom);
+        const char *name=custom[0]?custom:instrument_field_name(sel);
+        if(sel.metric==DataMetric::Depth && !custom[0]){
+            const char *depth_titles[]={"Depth (transducer)","Depth (sensor)","Depth (keel)","Depth (surface)"};
+            name=depth_titles[v.depth_reference<4?v.depth_reference:0];
+        }
+        set_label_if_changed(g_tile_titles[i],name);
         if(graph){render_graph(i,sel,v);continue;}
         if(sel.source==DataSourceType::SmartShunt){
-            lv_label_set_text(g_tile_sources[i],field_source_name(sel,g_settings,static_cast<uint8_t>(g_active_page*MAX_DATA_FIELDS_PER_PAGE+i)));
+            set_label_if_changed(g_tile_sources[i],field_source_name(sel,g_settings,static_cast<uint8_t>(g_active_page*MAX_DATA_FIELDS_PER_PAGE+i)));
             lv_obj_remove_flag(g_tile_sources[i],LV_OBJ_FLAG_HIDDEN);
         }else if(sel.metric==DataMetric::TankLevel || sel.metric==DataMetric::TankCapacity){
             const char *fluid[]={"Fuel","Water","Grey water","Live well","Oil","Sewage","Gasoline"};
-            lv_label_set_text(g_tile_sources[i],v.source_kind<7?fluid[v.source_kind]:"Tank");
+            set_label_if_changed(g_tile_sources[i],v.source_kind<7?fluid[v.source_kind]:"Tank");
             lv_obj_remove_flag(g_tile_sources[i],LV_OBJ_FLAG_HIDDEN);
         }else{
             lv_obj_add_flag(g_tile_sources[i],LV_OBJ_FLAG_HIDDEN);
         }
-        if(sel.metric==DataMetric::RudderGraphic){render_rudder_graphic(i,v);continue;}
-        if(sel.metric==DataMetric::Depth && !custom[0]){
-            const char *depth_titles[]={"Depth (transducer)","Depth (sensor)","Depth (keel)","Depth (surface)"};
-            lv_label_set_text(g_tile_titles[i],depth_titles[v.depth_reference<4?v.depth_reference:0]);
-        }
-        if(sel.metric==DataMetric::WaypointName || sel.metric==DataMetric::Latitude || sel.metric==DataMetric::Longitude || sel.metric==DataMetric::Position){
-            lv_obj_set_style_transform_scale_x(g_tile_values[i],256,0);
-            lv_obj_set_style_transform_scale_y(g_tile_values[i],256,0);
-            lv_obj_set_style_text_font(g_tile_values[i],count==1?&lv_font_montserrat_48:&lv_font_montserrat_24,0);
-            lv_obj_set_height(g_tile_values[i],LV_SIZE_CONTENT);
-            lv_obj_set_width(g_tile_values[i],lv_obj_get_width(g_tile_boxes[i])-90);
-            lv_label_set_long_mode(g_tile_values[i],LV_LABEL_LONG_MODE_DOTS);
-        }else{lv_obj_set_width(g_tile_values[i],LV_SIZE_CONTENT);lv_label_set_long_mode(g_tile_values[i],LV_LABEL_LONG_MODE_WRAP);}
+        if(sel.metric==DataMetric::RudderGraphic){render_rudder_graphic(i,count,v);continue;}
         char value[80],unit[16];instrument_format_value(sel,g_settings.units,v,value,sizeof(value),unit,sizeof(unit));
-        lv_label_set_text(g_tile_values[i],value);lv_label_set_text(g_tile_units[i],unit);
-        const bool text_field=sel.metric==DataMetric::WaypointName || sel.metric==DataMetric::Latitude ||
-            sel.metric==DataMetric::Longitude || sel.metric==DataMetric::Position;
-        if(!text_field || sel.metric==DataMetric::Position) {
-            // Position is exactly two measured lines. Fit both uniformly rather
-            // than wrapping a hemisphere or truncating to the text-field width.
-            if(sel.metric==DataMetric::Position)lv_label_set_long_mode(g_tile_values[i],LV_LABEL_LONG_MODE_CLIP);
-            fit_numeric_tile(i,count,value,unit);
-        }
-        else {
-            lv_obj_align(g_tile_values[i],LV_ALIGN_CENTER,-10,count==6?2:5);
-            lv_obj_set_width(g_tile_units[i],LV_SIZE_CONTENT);
-            lv_obj_set_style_text_align(g_tile_units[i],LV_TEXT_ALIGN_LEFT,0);
-            lv_obj_align_to(g_tile_units[i],g_tile_values[i],LV_ALIGN_OUT_RIGHT_MID,6,0);
-        }
+        const auto status=tile_data_status(v.valid,v.stale,value);
+        if(status==TileDataStatus::Stale)std::snprintf(value,sizeof(value),"STALE");
+        else if(status==TileDataStatus::Missing && sel.metric!=DataMetric::None)
+            std::snprintf(unit,sizeof(unit),"NO DATA");
+        lv_obj_set_style_text_color(g_tile_values[i],status==TileDataStatus::Stale?lv_color_hex(0xFFBF47):
+            status==TileDataStatus::Missing?ui_muted():ui_text(),0);
+        set_label_if_changed(g_tile_values[i],value);set_label_if_changed(g_tile_units[i],unit);
+        fit_numeric_tile(i,count,value,unit,sel.metric==DataMetric::WaypointName);
+
     }
 }
 
@@ -637,7 +721,7 @@ void show_startup_notice() {
     auto *close=make_button(panel,"DISMISS",[](lv_event_t *e){lv_obj_delete(static_cast<lv_obj_t *>(lv_event_get_user_data(e)));},200,48,panel);
     lv_obj_align(close,LV_ALIGN_BOTTOM_MID,0,0);
 }
-void refresh_cb(lv_timer_t *){sample_trip_log();show_startup_notice();++g_ui_refreshes;g_ui_last_refresh_ms=static_cast<uint32_t>(esp_timer_get_time()/1000);render_active_page();update_wifi_status();update_wifi_scan();update_ota_status();update_input_status();if(lv_screen_active()==g_shunt_picker_screen)update_shunt_picker();}
+void refresh_cb(lv_timer_t *){sample_trip_log();show_startup_notice();if(++g_ui_refreshes%120==0)log_ui_heap("Runtime (60s)");g_ui_last_refresh_ms=static_cast<uint32_t>(esp_timer_get_time()/1000);sample_graph_pages();if(lv_screen_active()==g_data_screen)render_active_page();if(lv_screen_active()==g_wifi_screen)update_wifi_status();update_wifi_scan();update_ota_status();if(lv_screen_active()==g_input_screen || g_boot_status)update_input_status();if(lv_screen_active()==g_shunt_picker_screen)update_shunt_picker();}
 void previous_page_cb(lv_event_t *){g_active_page=next_enabled_page(g_active_page,-1);render_active_page();}
 void next_page_cb(lv_event_t *){g_active_page=next_enabled_page(g_active_page,+1);render_active_page();}
 void data_screen_cb(lv_event_t *){render_active_page();lv_screen_load(g_data_screen);}
@@ -658,9 +742,24 @@ void rotation_cb(lv_event_t *){
     lv_display_set_rotation(lv_obj_get_display(g_settings_screen),next.rotation==DisplayRotation::Normal?LV_DISPLAY_ROTATION_0:LV_DISPLAY_ROTATION_180);
     rotation_label();
 }
-void theme_toggle_cb(lv_event_t *){g_settings.theme=g_settings.theme==DisplayTheme::Day?DisplayTheme::Night:DisplayTheme::Day;persist();}
-void brightness_down_cb(lv_event_t *){uint8_t &v=g_settings.theme==DisplayTheme::Day?g_settings.day_brightness:g_settings.night_brightness;v=v>MIN_BRIGHTNESS+10?static_cast<uint8_t>(v-10):MIN_BRIGHTNESS;persist();}
-void brightness_up_cb(lv_event_t *){uint8_t &v=g_settings.theme==DisplayTheme::Day?g_settings.day_brightness:g_settings.night_brightness;v=v<91?static_cast<uint8_t>(v+10):100;persist();}
+void update_display_controls(){
+    if(g_theme_button)set_label_if_changed(button_label(g_theme_button),g_settings.theme==DisplayTheme::Day?"Day mode":"Night mode");
+    if(g_brightness_label){char text[16];std::snprintf(text,sizeof(text),"%u%%",unsigned(active_brightness()));set_label_if_changed(g_brightness_label,text);}
+}
+void save_display_only(const AppSettings &candidate){
+    if(!settings_save(candidate)){ESP_LOGW(TAG,"Display setting save failed");if(g_brightness_label)set_label_if_changed(g_brightness_label,"Retry");return;}
+    g_settings=candidate;apply_theme();
+}
+void theme_toggle_cb(lv_event_t *){auto next=g_settings;next.theme=next.theme==DisplayTheme::Day?DisplayTheme::Night:DisplayTheme::Day;save_display_only(next);}
+void step_brightness(int delta){
+    auto next=g_settings;
+    uint8_t &v=next.theme==DisplayTheme::Day?next.day_brightness:next.night_brightness;
+    const uint8_t target=static_cast<uint8_t>(std::clamp(int(v)+delta,int(MIN_BRIGHTNESS),100));
+    if(v==target)return;
+    v=target;save_display_only(next);
+}
+void brightness_down_cb(lv_event_t *){step_brightness(-10);}
+void brightness_up_cb(lv_event_t *){step_brightness(10);}
 
 void update_page_setup()
 {
@@ -750,13 +849,13 @@ const char *latlon_name(){switch(g_settings.units.lat_lon_format){case LatLonFor
 void update_units(){lv_label_set_text(g_units_heading,g_settings.units.heading_reference==HeadingReference::True?"TRUE":"MAGNETIC");lv_label_set_text(g_units_depth,depth_name());lv_label_set_text(g_units_temp,temp_name());lv_label_set_text(g_units_wind,speed_name(g_settings.units.wind_speed));lv_label_set_text(g_units_vessel,speed_name(g_settings.units.vessel_speed));lv_label_set_text(g_units_distance,distance_name());lv_label_set_text(g_units_short,short_name());lv_label_set_text(g_units_latlon,latlon_name());char b[24];std::snprintf(b,sizeof(b),"< %.2f NM",g_settings.units.short_distance_threshold_nm);lv_label_set_text(g_units_threshold,b);}
 void unit_heading_cb(lv_event_t *){g_settings.units.heading_reference=g_settings.units.heading_reference==HeadingReference::True?HeadingReference::Magnetic:HeadingReference::True;persist();update_units();}
 void unit_latlon_cb(lv_event_t *){auto &f=g_settings.units.lat_lon_format;f=f==LatLonFormat::DecimalDegrees?LatLonFormat::DegreesMinutes:(f==LatLonFormat::DegreesMinutes?LatLonFormat::DegreesMinutesSeconds:LatLonFormat::DecimalDegrees);persist();update_units();}
-void units_screen_cb(lv_event_t *){update_units();lv_screen_load(g_units_screen);}void unit_depth_cb(lv_event_t *){g_settings.units.depth=g_settings.units.depth==DepthUnit::Metres?DepthUnit::Feet:DepthUnit::Metres;persist();update_units();}void unit_temp_cb(lv_event_t *){g_settings.units.temperature=g_settings.units.temperature==TemperatureUnit::Celsius?TemperatureUnit::Fahrenheit:TemperatureUnit::Celsius;persist();update_units();}
+void units_screen_cb(lv_event_t *){if(!g_units_screen){create_units_screen();apply_theme_to(g_units_screen);log_ui_heap("Units allocated");}update_units();lv_screen_load(g_units_screen);}void unit_depth_cb(lv_event_t *){g_settings.units.depth=g_settings.units.depth==DepthUnit::Metres?DepthUnit::Feet:DepthUnit::Metres;persist();update_units();}void unit_temp_cb(lv_event_t *){g_settings.units.temperature=g_settings.units.temperature==TemperatureUnit::Celsius?TemperatureUnit::Fahrenheit:TemperatureUnit::Celsius;persist();update_units();}
 SpeedUnit next_speed(SpeedUnit u){return u==SpeedUnit::Knots?SpeedUnit::KilometresPerHour:(u==SpeedUnit::KilometresPerHour?SpeedUnit::MetresPerSecond:SpeedUnit::Knots);}void unit_wind_cb(lv_event_t *){g_settings.units.wind_speed=next_speed(g_settings.units.wind_speed);persist();update_units();}void unit_vessel_cb(lv_event_t *){g_settings.units.vessel_speed=next_speed(g_settings.units.vessel_speed);persist();update_units();}void unit_distance_cb(lv_event_t *){g_settings.units.distance=g_settings.units.distance==DistanceUnit::NauticalMiles?DistanceUnit::Kilometres:DistanceUnit::NauticalMiles;persist();update_units();}void unit_short_cb(lv_event_t *){auto&u=g_settings.units.short_distance;u=u==ShortDistanceUnit::Metres?ShortDistanceUnit::Feet:(u==ShortDistanceUnit::Feet?ShortDistanceUnit::Yards:ShortDistanceUnit::Metres);persist();update_units();}void unit_threshold_down_cb(lv_event_t *){auto&t=g_settings.units.short_distance_threshold_nm;if(t>0.05f)t-=0.05f;persist();update_units();}void unit_threshold_up_cb(lv_event_t *){auto&t=g_settings.units.short_distance_threshold_nm;if(t<1.0f)t+=0.05f;persist();update_units();}
 
 #include "ui_wifi.inc"
 #include "ui_ota.inc"
 void update_shunts_list(){for(size_t i=0;i<MAX_SMARTSHUNTS;++i){char b[48];const auto&c=g_settings.smartshunts[i];std::snprintf(b,sizeof(b),"%u. %s",static_cast<unsigned>(i+1),c.configured?(c.name[0]?c.name.data():"SmartShunt"):"ADD VICTRON BLE");lv_label_set_text(g_shunt_slot_labels[i],b);}}
-void shunts_screen_cb(lv_event_t *){update_shunts_list();lv_screen_load(g_shunts_screen);}void shunt_slot_cb(lv_event_t *e){g_edit_shunt=static_cast<size_t>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(e)));auto &c=g_settings.smartshunts[g_edit_shunt];lv_textarea_set_text(g_shunt_name,c.name.data());lv_textarea_set_text(g_shunt_key,c.bindkey.data());if(c.n2k_enabled)lv_obj_add_state(g_shunt_n2k,LV_STATE_CHECKED);else lv_obj_remove_state(g_shunt_n2k,LV_STATE_CHECKED);char b[12];std::snprintf(b,sizeof(b),"%u",c.battery_instance);lv_label_set_text(g_shunt_instance,b);lv_screen_load(g_shunt_edit_screen);}
+void shunts_screen_cb(lv_event_t *){if(!g_shunts_screen){create_shunts_screen();apply_theme_to(g_shunts_screen);log_ui_heap("BLE list allocated");}update_shunts_list();lv_screen_load(g_shunts_screen);}void shunt_slot_cb(lv_event_t *e){if(!g_shunt_edit_screen){create_shunt_edit_screen();g_editor_keyboard.watch_screen(g_shunt_edit_screen);apply_theme_to(g_shunt_edit_screen);log_ui_heap("BLE editor allocated");}g_edit_shunt=static_cast<size_t>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(e)));auto &c=g_settings.smartshunts[g_edit_shunt];lv_textarea_set_text(g_shunt_name,c.name.data());lv_textarea_set_text(g_shunt_key,c.bindkey.data());if(c.n2k_enabled)lv_obj_add_state(g_shunt_n2k,LV_STATE_CHECKED);else lv_obj_remove_state(g_shunt_n2k,LV_STATE_CHECKED);char b[12];std::snprintf(b,sizeof(b),"%u",c.battery_instance);lv_label_set_text(g_shunt_instance,b);lv_screen_load(g_shunt_edit_screen);}
 void update_shunt_picker()
 {
     // Keep row identities unchanged throughout a press, so a refreshed list
@@ -786,6 +885,7 @@ void update_shunt_picker()
 }
 void choose_nearby_cb(lv_event_t *)
 {
+    if(!g_shunt_picker_screen){create_shunt_picker_screen();apply_theme_to(g_shunt_picker_screen);log_ui_heap("BLE discovery allocated");}
     update_shunt_picker();
     lv_screen_load(g_shunt_picker_screen);
 }
@@ -848,12 +948,13 @@ void boot_timer_cb(lv_timer_t *timer)
     }
     if(!g_boot_recovery.can_finish(now))return;
     if(g_boot_indev)lv_indev_wait_release(g_boot_indev);
-    lv_screen_load(g_data_screen);
+    render_active_page();lv_screen_load(g_data_screen);
     g_boot_brightness_override=false;
     apply_backlight();
     g_boot_status=nullptr;g_boot_recovery_status=nullptr;
     lv_obj_delete(g_boot_screen);g_boot_screen=nullptr;g_boot_indev=nullptr;
     lv_timer_delete(timer);
+    log_ui_heap("Boot screen released");
 }
 void update_input_status()
 {
@@ -1116,6 +1217,7 @@ void create_data_screen()
         g_tile_boxes[i]=lv_obj_create(g_data_screen);
         lv_obj_remove_flag(g_tile_boxes[i],LV_OBJ_FLAG_SCROLLABLE);
         style_card(g_tile_boxes[i]);
+        lv_obj_set_style_pad_all(g_tile_boxes[i],8,0);
 
         g_tile_titles[i]=lv_label_create(g_tile_boxes[i]);
         lv_obj_set_style_text_font(g_tile_titles[i],&lv_font_montserrat_20,0);
@@ -1125,27 +1227,7 @@ void create_data_screen()
         g_tile_sources[i]=lv_label_create(g_tile_boxes[i]);
         lv_obj_set_style_text_font(g_tile_sources[i],&lv_font_montserrat_14,0);
 
-        g_rudder_gauges[i]=lv_obj_create(g_tile_boxes[i]);
-        lv_obj_remove_flag(g_rudder_gauges[i],LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_style_bg_opa(g_rudder_gauges[i],LV_OPA_TRANSP,0);
-        lv_obj_set_style_border_width(g_rudder_gauges[i],0,0);
-        lv_obj_set_style_pad_all(g_rudder_gauges[i],0,0);
-        g_rudder_tracks[i]=lv_obj_create(g_rudder_gauges[i]);
-        g_rudder_markers[i]=lv_obj_create(g_rudder_gauges[i]);
-        g_rudder_centers[i]=lv_obj_create(g_rudder_gauges[i]);
-        for(auto *o:{g_rudder_tracks[i],g_rudder_markers[i],g_rudder_centers[i]}){
-            lv_obj_remove_flag(o,LV_OBJ_FLAG_SCROLLABLE);
-            lv_obj_set_style_border_width(o,0,0);
-            lv_obj_set_style_radius(o,0,0);
-            lv_obj_set_style_pad_all(o,0,0);
-        }
-        g_rudder_values[i]=lv_label_create(g_rudder_gauges[i]);
-        lv_obj_set_style_text_font(g_rudder_values[i],&lv_font_montserrat_32,0);
-        g_rudder_ports[i]=lv_label_create(g_rudder_gauges[i]);lv_label_set_text(g_rudder_ports[i],"-45°  PORT");
-        g_rudder_starboards[i]=lv_label_create(g_rudder_gauges[i]);lv_label_set_text(g_rudder_starboards[i],"STBD  +45°");
-        lv_obj_set_style_text_font(g_rudder_ports[i],&lv_font_montserrat_14,0);
-        lv_obj_set_style_text_font(g_rudder_starboards[i],&lv_font_montserrat_14,0);
-        lv_obj_add_flag(g_rudder_gauges[i],LV_OBJ_FLAG_HIDDEN);
+
     }
 
     for(size_t i=0;i<MAX_DATA_PAGES;++i){
@@ -1157,6 +1239,40 @@ void create_data_screen()
         lv_obj_set_style_pad_all(g_page_dots[i],0,0);
         lv_obj_set_pos(g_page_dots[i],201+static_cast<int>(i)*14,466);
     }
+}
+// Main already contains the maintenance OTA callbacks, but no screen or
+// entry point. Restore access without changing the OTA transport/window.
+void open_ota_screen_cb(lv_event_t *event)
+{
+    if(!g_ota_screen){
+        g_ota_screen=require_obj(lv_obj_create(nullptr),"OTA screen");
+        lv_obj_remove_flag(g_ota_screen,LV_OBJ_FLAG_SCROLLABLE);
+        auto *title=lv_label_create(g_ota_screen);
+        lv_label_set_text(title,"Firmware update");
+        lv_obj_set_style_text_font(title,&lv_font_montserrat_24,0);
+        lv_obj_align(title,LV_ALIGN_TOP_MID,0,16);
+        g_ota_url=lv_textarea_create(g_ota_screen);
+        lv_obj_set_size(g_ota_url,430,46);lv_obj_align(g_ota_url,LV_ALIGN_TOP_MID,0,56);
+        lv_textarea_set_one_line(g_ota_url,true);
+        lv_textarea_set_placeholder_text(g_ota_url,"HTTPS firmware URL");
+        lv_obj_add_event_cb(g_ota_url,[](lv_event_t *e){
+            g_editor_keyboard.show(g_ota_screen,lv_event_get_target_obj(e),LV_KEYBOARD_MODE_TEXT_LOWER,460,205);
+        },LV_EVENT_FOCUSED,nullptr);
+        auto *b=make_button(g_ota_screen,"START HTTPS",ota_start_cb,200,48);
+        lv_obj_align(b,LV_ALIGN_TOP_MID,0,112);
+        g_ota_web_button=make_button(g_ota_screen,"ENABLE WEB UPDATE (120s)",ota_web_cb,420,48);
+        lv_obj_align(g_ota_web_button,LV_ALIGN_TOP_MID,0,168);
+        g_ota_status=lv_label_create(g_ota_screen);lv_obj_set_width(g_ota_status,430);
+        lv_obj_set_style_text_align(g_ota_status,LV_TEXT_ALIGN_CENTER,0);
+        lv_obj_align(g_ota_status,LV_ALIGN_TOP_MID,0,230);
+        b=make_button(g_ota_screen,"REBOOT",ota_reboot_cb,150,48);
+        lv_obj_align(b,LV_ALIGN_BOTTOM_RIGHT,-24,-14);
+        b=make_button(g_ota_screen,"BACK",settings_screen_cb,150,48);
+        lv_obj_align(b,LV_ALIGN_BOTTOM_LEFT,24,-14);
+        g_editor_keyboard.watch_screen(g_ota_screen);
+        apply_theme_to(g_ota_screen); log_ui_heap("OTA screen allocated");
+    }
+    ota_screen_cb(event);
 }
 void create_settings_screen()
 {
@@ -1179,15 +1295,21 @@ void create_settings_screen()
     lv_obj_align(b,LV_ALIGN_TOP_LEFT,30,170);
     b=make_button(g_settings_screen,"Trip Log",trip_log_screen_cb,200,48);
     lv_obj_align(b,LV_ALIGN_TOP_RIGHT,-30,170);
-    b=make_button(g_settings_screen,"Victron BLE",shunts_screen_cb,260,48);
-    lv_obj_align(b,LV_ALIGN_TOP_MID,0,224);
+    b=make_button(g_settings_screen,"Victron BLE",shunts_screen_cb,200,48);
+    lv_obj_align(b,LV_ALIGN_TOP_LEFT,30,224);
+    b=make_button(g_settings_screen,"Firmware OTA",open_ota_screen_cb,200,48);
+    lv_obj_align(b,LV_ALIGN_TOP_RIGHT,-30,224);
 
-    b=make_button(g_settings_screen,"Day / Night",theme_toggle_cb,150,46);
-    lv_obj_align(b,LV_ALIGN_TOP_LEFT,30,286);
-    b=make_button(g_settings_screen,"BR -",brightness_down_cb,80,46);
-    lv_obj_align(b,LV_ALIGN_TOP_RIGHT,-125,286);
-    b=make_button(g_settings_screen,"BR +",brightness_up_cb,80,46);
-    lv_obj_align(b,LV_ALIGN_TOP_RIGHT,-35,286);
+    g_theme_button=make_button(g_settings_screen,"Day mode",theme_toggle_cb,150,46);
+    lv_obj_align(g_theme_button,LV_ALIGN_TOP_LEFT,30,286);
+    b=make_button(g_settings_screen,"-",brightness_down_cb,54,46);
+    lv_obj_align(b,LV_ALIGN_TOP_LEFT,204,286);
+    g_brightness_label=lv_label_create(g_settings_screen);
+    lv_obj_set_style_text_font(g_brightness_label,&lv_font_montserrat_24,0);
+    lv_obj_align(g_brightness_label,LV_ALIGN_TOP_MID,64,296);
+    b=make_button(g_settings_screen,"+",brightness_up_cb,54,46);
+    lv_obj_align(b,LV_ALIGN_TOP_RIGHT,-30,286);
+    update_display_controls();
 
     g_rotation_button=make_button(g_settings_screen,"",rotation_cb,380,38);
     lv_obj_align(g_rotation_button,LV_ALIGN_TOP_MID,0,338);rotation_label();
@@ -1488,7 +1610,8 @@ void ui_start(const AppSettings &initial_settings)
 {
     g_settings = initial_settings;
     if (!g_trip_log.restore(esp_timer_get_time())) ESP_LOGW(TAG, "Could not restore trip log; logging disabled");
-    ensure_picker_tables();
+    init_shared_styles();
+    if(!g_depth_displays.initialize())ESP_LOGW(TAG,"Depth display PSRAM unavailable; using unsmoothed readings with normal stale checks");
     if(void *memory=heap_caps_malloc(sizeof(TileLabels),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)){
         g_tile_labels=new(memory) TileLabels{};g_tile_labels_writable=g_tile_labels->load();
     }
@@ -1502,22 +1625,16 @@ void ui_start(const AppSettings &initial_settings)
     create_settings_screen();
     create_page_setup_screen();
     create_field_editor_screen();
-    create_units_screen();
     create_wifi_screen();
-    create_shunts_screen();
-    create_shunt_picker_screen();
-    create_shunt_edit_screen();
     g_editor_keyboard.watch_screen(g_depth_screen);
     g_editor_keyboard.watch_screen(g_input_screen);
     g_editor_keyboard.watch_screen(g_field_editor_screen);
     g_editor_keyboard.watch_screen(g_wifi_screen);
-    g_editor_keyboard.watch_screen(g_shunt_edit_screen);
 
     apply_theme();
+    sample_graph_pages();
     render_active_page();
-    update_units();
     update_page_setup();
-    update_shunts_list();
     g_boot_screen = require_obj(lv_obj_create(nullptr), "boot screen");
     lv_obj_remove_flag(g_boot_screen, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(g_boot_screen,LV_OBJ_FLAG_CLICKABLE);

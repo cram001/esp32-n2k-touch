@@ -73,7 +73,7 @@ int main(){
         fixture("day_br",static_cast<uint8_t>(raw));
         fixture("night_br",static_cast<uint8_t>(raw));
         auto brightness=settings_load();
-        const unsigned clamped=raw<10?10:(raw>100?100:raw);
+        const unsigned clamped=raw<20?20:(raw>100?100:raw);
         assert(brightness.day_brightness==clamped && brightness.night_brightness==clamped);
         brightness.day_brightness=static_cast<uint8_t>(raw);
         brightness.night_brightness=static_cast<uint8_t>(raw);
