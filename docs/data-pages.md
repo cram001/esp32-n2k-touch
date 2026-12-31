@@ -16,18 +16,19 @@ and identity remain available in the field editor.
 
 Numeric values fit automatically to each tile's measured width and height.
 The title stays above the value and the units are centered below it, with space
-reserved for a Victron source name or tank-type footer when present. LVGL scales
-the numeric label uniformly to the largest fitting size; long signed numbers,
-decimals, times and stale-data dashes stay on one line. The size can change when
-the displayed value gains or loses digits. Position/coordinate and waypoint text
-retain their separate text layout.
+reserved for a Victron source name or tank-type footer when present. Native
+font sizes are preferred on compact tiles; large readouts still scale uniformly
+and complete coordinates are fitted together. Long waypoint names can use an
+ellipsis. Amber STALE indicates an expired reading; -- / NO DATA indicates an
+unavailable reading. No previous rudder pointer is shown for missing or stale
+data.
 
 ## Brightness recovery
 
-Day and Night brightness each have a 10% minimum. **BR -** stops at 10%;
-the former 1% step is no longer available. Saved values below 10% are raised
-to 10% when loaded, without changing other settings. Defaults remain Day 80%
-and Night 20%.
+Day and Night brightness each have a 20% minimum. The **−** control stops at
+20%; the Settings screen shows the active brightness percentage. Saved values
+below 20% are raised to 20% when loaded, without changing other settings.
+Defaults remain Day 80% and Night 20%.
 
 Every boot displays the startup screen at 80% brightness, even when saved day or
 night brightness is too low to read. The screen instructs:

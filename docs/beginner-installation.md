@@ -377,7 +377,7 @@ An unmerged feature branch is a separate version; only use one when specifically
 
 ### Update an already running device over Wi-Fi (OTA)
 
-Wireless OTA and Access Point mode are unavailable in the current selected-source firmware. CAN source starts CAN and SmartShunt BLE; Wi-Fi source starts Station and W2K-1 TCP with BLE/CAN disabled. Use the USB update instructions above.
+Maintenance OTA is available from **Settings > Firmware OTA** after connecting to Station Wi-Fi. Use an HTTPS firmware URL, or enable the authenticated local web update window for 120 seconds and follow the on-screen address and PIN instructions. CAN and Victron BLE pause during maintenance, then resume on cancellation/timeout or after reboot. OTA is not an always-on listener; Access Point mode remains unavailable. Keep USB recovery available, and use only a compatible application image from the intended release.
 
 The dual-slot partition layout remains unchanged. `firmware.bin` is application-only and must never be flashed at `0x0`. For settings-preserving ESPConnect updates, use `firmware.bin` at the confirmed running-slot offset (`0x20000` or `0x620000`) with full-chip erase disabled. Full-image recovery uses `esp32-n2k-touch-full.bin` at `0x0` and clears NVS during a normal merged-image write. Historical OTA notes are not instructions for this firmware.
 
